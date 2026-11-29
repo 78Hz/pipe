@@ -45,9 +45,12 @@ inline double partialDbHann(const float* x, int n, double f, double fs) {
     for (int i = 0; i < n; ++i) z += (double)x[i] * (0.5 - 0.5 * std::cos(2 * M_PI * i / n)) * std::polar(1.0, -2 * M_PI * f * i / fs);
     return 20 * std::log10(4 * std::abs(z) / n + 1e-20);
 }
-// Brightness: the spectral centroid in harmonics of the note (sum h A_h / sum A_h, partials through a Hann window up to
-// 18 kHz, under 0.45 of either rate's Nyquist so both rates hear the same partials; at most 256). A flute about 1.2,
-// a principal 2 - 3, a reed 4 - 10. Evenness along a rank is judged on its logarithm (judge::kTimbreTol).
+// Brightness: the spectral centroid in harmonics of the note (sum h w A_h / sum w A_h, partials through a Hann window,
+// at most 256). The partials are weighed in smoothly towards the top: w = 1 to 10 kHz, falling as a raised cosine to 0
+// at 18 kHz (under 0.45 of either rate's Nyquist, so both rates hear the same). A hard cut there would make the
+// centroid of a treble pipe jump each time a partial crossed it (a 4 kHz pipe has four), and neighbouring pipes would
+// differ by 20 % in a measure, not in sound. A flute about 1.2, a principal 2 - 3, a reed 4 - 10. Evenness along a
+// rank is judged on its logarithm (judge::kTimbreTol).
 inline double centroidHarm(const float* x, int n, double f, double fs) {
     const int H = std::min(256, (int)(std::min(18000.0, 0.45 * fs) / f));
     std::vector<double> w((size_t)n); for (int i = 0; i < n; ++i) w[(size_t)i] = (0.5 - 0.5 * std::cos(2 * M_PI * i / n)) * x[i];
@@ -55,7 +58,8 @@ inline double centroidHarm(const float* x, int n, double f, double fs) {
     for (int h = 1; h <= H; ++h) {
         const std::complex<double> step = std::polar(1.0, -2 * M_PI * h * f / fs); std::complex<double> ph = 1, z = 0;
         for (int i = 0; i < n; ++i) { z += w[(size_t)i] * ph; ph *= step; if ((i & 1023) == 1023) ph /= std::abs(ph); }
-        const double a = std::abs(z); sa += a; sha += h * a;
+        const double fh = h * f, wt = fh <= 10000.0 ? 1.0 : 0.5 + 0.5 * std::cos(M_PI * (fh - 10000.0) / 8000.0);
+        const double a = wt * std::abs(z); sa += a; sha += h * a;
     }
     return sa > 0 ? sha / sa : 0;
 }
@@ -213,7 +217,9 @@ inline double gMargin = 1.0;
 // Regulation (a voiced rank is even): each pipe within 1.5 dB of a smooth level curve through its rank, and its
 // brightness within kTimbreTol (log2) of a smooth curve of brightness.
 constexpr double kLevelTol = 1.5;
-inline double kTimbreTol = 0.25;   // set from the regulated ranks' own spread (see the manual)
+// 0.25 (19 %): the ranks that are regulated in level (the principals, the mixtures, within 1 dB) reach 0.19 at most
+// about their own brightness curve; the pipes of another regime stand 0.4 - 1.7 off theirs.
+inline double kTimbreTol = 0.25;
 // one thread's margin for the moment (passAt), in place of gMargin; < 0: gMargin
 inline thread_local double gMarginHere = -1.0;
 inline double margin() { return gMarginHere >= 0 ? gMarginHere : gMargin; }
