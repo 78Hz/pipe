@@ -52,6 +52,7 @@ static std::vector<int> rates() {
 }
 
 // One thread's engines, one per rate.
+static std::string rankLabel(int r);
 // TARGETS=file: regulation, a line "rank name<TAB>key<TAB>level dB<TAB>brightness" a pipe (the rank's smooth curves at
 // that pipe, tools/regulate.py); a pipe is then judged against them too (judge::Verdict::evenOk)
 static void targetFor(int rank, int key, double& level, double& bright) {
@@ -67,7 +68,7 @@ static void targetFor(int rank, int key, double& level, double& bright) {
         }
         return m;
     }();
-    const auto it = t.find({ kRanks[rank].name, key });
+    const auto it = t.find({ rankLabel(rank), key });
     if (it != t.end()) { level = it->second.first; bright = it->second.second; }
 }
 struct Bench {
@@ -110,8 +111,14 @@ static std::string describe(const std::vector<judge::Verdict>& v) {
     return s;
 }
 
+// A rank's name in the reports, LIST and TARGETS: its own, with its division where another rank has the same name
+// (the Great's and the Pedal's Trumpet 8')
+static std::string rankLabel(int r) {
+    int same = 0; for (int q = 0; q < kNumRanks; ++q) same += std::strcmp(kRanks[q].name, kRanks[r].name) == 0;
+    return same > 1 ? std::string(kRanks[r].name) + " (" + divisionName(kRanks[r].division) + ")" : std::string(kRanks[r].name);
+}
 // LIST=file: only the pipes named in it, a line "rank name<TAB>key" each (a survey's report, say, filtered to its fails)
-static bool inList(const char* rank, int key) {
+static bool inList(const std::string& rank, int key) {
     static const std::set<std::pair<std::string, int>> list = [] {
         std::set<std::pair<std::string, int>> l;
         if (const char* path = std::getenv("LIST")) if (FILE* f = std::fopen(path, "r")) {
@@ -132,7 +139,7 @@ static std::vector<PipeRef> allPipes() {
         const int hi = kRanks[r].division == kPedal ? kPedalHigh : kManualHigh;
         for (int k = kManualLow; k <= hi; ++k) {
             if (k < ka || k > kb) continue;
-            if (!inList(kRanks[r].name, k)) continue;
+            if (!inList(rankLabel(r), k)) continue;
             if (kRanks[r].lowestKey > 0 && k < kRanks[r].lowestKey) continue;
             const int fi = organ::kOrganPipe[r][k], ri = organ::kOrganReedPipe[r][k];
             if (fi >= 0) out.push_back({ r, k, false, fi });
@@ -341,7 +348,7 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
         auto v = b.judgeAll(p, quick);
         if (!allPass(v) && fix) fix(s, v);
         bad = badness(v);
-        if (std::getenv("TRACE")) std::fprintf(stderr, "  %s %d [%s] bad %.1f: %s\n", kRanks[p.rank].name, p.key, label(cs).c_str(), bad, describe(v).c_str());   // every attempt, to see why a pipe will not voice
+        if (std::getenv("TRACE")) std::fprintf(stderr, "  %s %d [%s] bad %.1f: %s\n", rankLabel(p.rank).c_str(), p.key, label(cs).c_str(), bad, describe(v).c_str());   // every attempt, to see why a pipe will not voice
         if (!allPass(v)) { note(cs, bad, describe(v)); return false; }
         // (a pipe that passes is heard in full: the quick judge stops only at a fault)
         spec = s; res.ok = true; res.how = label(cs); res.verdict = describe(v);
@@ -452,12 +459,12 @@ int main(int argc, char** argv) {
             Bench b;
             for (size_t i; (i = next++) < pipes.size();) {
                 const PipeRef& p = pipes[i];
-                if (seen.count({ kRanks[p.rank].name, p.key })) continue;
+                if (seen.count({ rankLabel(p.rank), p.key })) continue;
                 if (p.reed) b.install(p, nullptr, &bin.reeds[(size_t)p.idx]); else b.install(p, &bin.flues[(size_t)p.idx], nullptr);
                 judge::Options o; const auto v = b.judgeAll(p, o);
                 const bool ok = allPass(v); if (!ok) ++bad;
                 std::lock_guard<std::mutex> lk(io);
-                std::fprintf(rep, "%s\t%d\t%s\t%s\n", kRanks[p.rank].name, p.key, ok ? "ok" : "FAIL", describe(v).c_str()); std::fflush(rep);
+                std::fprintf(rep, "%s\t%d\t%s\t%s\n", rankLabel(p.rank).c_str(), p.key, ok ? "ok" : "FAIL", describe(v).c_str()); std::fflush(rep);
                 const size_t d = ++done; if (d % 50 == 0) std::fprintf(stderr, "  %zu / %zu judged, %zu fail\n", d, pipes.size(), bad.load());
             }
         };
@@ -499,7 +506,7 @@ int main(int argc, char** argv) {
                 if (o.ok) { if (p.reed) bin.reeds[(size_t)p.idx] = rs; else bin.flues[(size_t)p.idx] = fs; } else ++bad;
                 if (ckF) { const int r = p.rank, k = p.key, ok = o.ok, reed = p.reed; std::fwrite(&r, 4, 1, ckF); std::fwrite(&k, 4, 1, ckF); std::fwrite(&ok, 4, 1, ckF); std::fwrite(&reed, 4, 1, ckF);
                     if (p.reed) std::fwrite(&rs, sizeof rs, 1, ckF); else std::fwrite(&fs, sizeof fs, 1, ckF); std::fflush(ckF); }
-                std::fprintf(rep, "%s\t%d\t%s\t%s\t%s\n", kRanks[p.rank].name, p.key, o.ok ? "voiced" : "FAILED", o.how.c_str(), o.verdict.c_str()); std::fflush(rep);
+                std::fprintf(rep, "%s\t%d\t%s\t%s\t%s\n", rankLabel(p.rank).c_str(), p.key, o.ok ? "voiced" : "FAILED", o.how.c_str(), o.verdict.c_str()); std::fflush(rep);
                 const size_t d = ++done; if (d % 20 == 0) std::fprintf(stderr, "  %zu / %zu voiced, %zu could not be\n", d, pipes.size(), bad.load());
             }
         };
