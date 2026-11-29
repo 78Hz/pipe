@@ -357,14 +357,24 @@ inline std::vector<double> rankLine(const std::vector<double>& x, const std::vec
     }
     return fit;
 }
-// The pipes a rank's level curve is fitted from: not those more than 8 dB under the rank's own 75th percentile (a
-// weak regime; a stop is never meant to fall 8 dB under itself from one stretch of the compass to the next)
-inline std::vector<double> levelWeights(const std::vector<double>& lev) {
-    std::vector<double> s = lev; std::sort(s.begin(), s.end());
-    const double p75 = s[std::min(s.size() - 1, (size_t)(0.75 * (s.size() - 1) + 0.5))];
-    std::vector<double> w(lev.size()); for (size_t i = 0; i < lev.size(); ++i) w[i] = lev[i] >= p75 - 8.0 ? 1.0 : 0.0;
+// The pipes a rank's level curve is fitted from: not those more than 8 dB under the 75th percentile of the rank (a
+// weak regime: a stop is never meant to fall 8 dB under itself from one stretch of the compass to the next; the
+// louder stretch is taken as the stop, since a pipe voiced in a poor regime speaks weakly, not loudly). A flue rank
+// keeps within that of itself over its compass, so its pipes are compared with the whole rank; a reed's treble falls
+// away from its bass by far more (Trompette 8' III: -24 dB at C, -41 dB at the top), so a reed pipe is compared with
+// the pipes within half = 12 semitones of it (x in semitones; half <= 0: the whole rank).
+inline std::vector<double> levelWeights(const std::vector<double>& x, const std::vector<double>& lev, double half = 0.0) {
+    std::vector<double> w(lev.size());
+    for (size_t i = 0; i < lev.size(); ++i) {
+        std::vector<double> s; for (size_t j = 0; j < lev.size(); ++j) if (half <= 0 || std::fabs(x[j] - x[i]) <= half + 1e-9) s.push_back(lev[j]);
+        std::sort(s.begin(), s.end());
+        const double p75 = s[std::min(s.size() - 1, (size_t)(0.75 * (s.size() - 1) + 0.5))];
+        w[i] = lev[i] >= p75 - 8.0 ? 1.0 : 0.0;
+    }
     return w;
 }
+// the half-width levelWeights uses for a rank
+inline double levelWindow(bool reed) { return reed ? 12.0 : 0.0; }
 
 struct Options {
     bool full = true;      // false: only what the pipe test's first part has always judged (first strike, re-strike)

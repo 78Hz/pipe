@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
         std::vector<double> x, lv, xb, lb; std::vector<size_t> bi;
         for (size_t i = 0; i < ps.size(); ++i) { const double s = 12 * std::log2(judge::pipeHz(r, ps[i].key) / 440.0); x.push_back(s); lv.push_back(ps[i].level);
             if (ps[i].bright > 0) { xb.push_back(s); lb.push_back(std::log2(ps[i].bright)); bi.push_back(i); } }
-        const auto lw = judge::levelWeights(lv);
+        const auto lw = judge::levelWeights(x, lv, judge::levelWindow(kRanks[r].kind == kKindReed));
         const auto lf = judge::rankCurve(x, lv, lw);
         std::vector<double> bfit(ps.size(), NAN);
         if (xb.size() >= 5) { std::vector<double> wb; for (size_t j : bi) wb.push_back(lw[j]); const auto bf = judge::rankCurve(xb, lb, wb); for (size_t j = 0; j < bi.size(); ++j) bfit[bi[j]] = bf[j]; }

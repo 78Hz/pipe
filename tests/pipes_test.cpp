@@ -158,7 +158,7 @@ static void everyPipe() {
     for (int r = 0; r < kNumRanks; ++r) {
         const Row& row = rows[(size_t)r];
         if (row.x.size() < 5) continue;
-        const auto lw = judge::levelWeights(row.lev);
+        const auto lw = judge::levelWeights(row.x, row.lev, judge::levelWindow(kRanks[r].kind == kKindReed));
         const auto lf = judge::rankCurve(row.x, row.lev, lw);
         double wl = 0; int nl = 0; std::string bad;
         for (size_t i = 0; i < lf.size(); ++i) { const double d = row.lev[i] - lf[i]; wl = std::max(wl, std::fabs(d)); if (std::fabs(d) > judge::kLevelTol) { ++nl; char b[40]; std::snprintf(b, sizeof b, " %d:%+.1fdB", row.keys[i], d); bad += b; } }
