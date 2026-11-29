@@ -300,13 +300,15 @@ struct Verdict {
 // A rank's smooth curve through its pipes (for regulation): a robust local line (LOESS) over the pipes' pitch in
 // semitones (a mixture's breaks fall on pipes of the same size), each fitted from the pipes within 6 semitones,
 // tricube-weighted, three passes of bisquare weights so a pipe that stands out does not pull the curve to itself.
-// x: semitones; y: values; returns the curve at each x.
-inline std::vector<double> rankCurve(const std::vector<double>& x, const std::vector<double>& y, double half = 6.0) {
-    const size_t n = x.size(); std::vector<double> fit(n, 0.0), rob(n, 1.0);
+// x: semitones; y: values; w0: each pipe's say in the fit (0: a pipe in a weak regime, judged against the curve but not
+// part of it, judge::levelWeights); returns the curve at each x.
+inline std::vector<double> rankCurve(const std::vector<double>& x, const std::vector<double>& y, std::vector<double> w0 = {}, double half = 6.0) {
+    const size_t n = x.size(); if (w0.empty()) w0.assign(n, 1.0);
+    std::vector<double> fit(n, 0.0), rob = w0;
     for (int pass = 0; pass < 4; ++pass) {
         for (size_t i = 0; i < n; ++i) {
             double h = half; int got = 0;
-            for (;;) { got = 0; for (size_t j = 0; j < n; ++j) got += std::fabs(x[j] - x[i]) < h; if (got >= 5 || h > 48) break; h *= 1.5; }
+            for (;;) { got = 0; for (size_t j = 0; j < n; ++j) got += w0[j] > 0 && std::fabs(x[j] - x[i]) < h; if (got >= 5 || h > 48) break; h *= 1.5; }
             double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
             for (size_t j = 0; j < n; ++j) {
                 const double d = std::fabs(x[j] - x[i]) / h; if (d >= 1) continue;
@@ -317,11 +319,51 @@ inline std::vector<double> rankCurve(const std::vector<double>& x, const std::ve
             fit[i] = sw <= 0 ? y[i] : std::fabs(den) < 1e-9 * sw * sw ? sy / sw : (sy * sxx - sx * sxy + (sw * sxy - sx * sy) * x[i]) / den;
         }
         if (pass == 3) break;
-        std::vector<double> r(n); for (size_t i = 0; i < n; ++i) r[i] = std::fabs(y[i] - fit[i]);
-        std::vector<double> rs = r; std::nth_element(rs.begin(), rs.begin() + n / 2, rs.end()); const double med = std::max(1e-9, rs[n / 2]);
-        for (size_t i = 0; i < n; ++i) { const double u = r[i] / (6 * med); rob[i] = u >= 1 ? 0 : (1 - u * u) * (1 - u * u); }
+        std::vector<double> r(n), rs; for (size_t i = 0; i < n; ++i) { r[i] = std::fabs(y[i] - fit[i]); if (w0[i] > 0) rs.push_back(r[i]); }
+        if (rs.empty()) break;
+        std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end()); const double med = std::max(1e-9, rs[rs.size() / 2]);
+        for (size_t i = 0; i < n; ++i) { const double u = r[i] / (6 * med); rob[i] = w0[i] * (u >= 1 ? 0 : (1 - u * u) * (1 - u * u)); }
     }
     return fit;
+}
+
+// A rank's regulation curve (what its pipes are judged against): one smooth curve over the whole compass, a robust
+// quadratic in semitones (bisquare at 4.685 MAD-sigma), going on straight beyond the pipes it is fitted from. A voiced
+// rank has no steps: where a stretch of pipes stands off (a weak regime the generator settled on, a break voiced on
+// one side only), the curve is the rest of the rank's, not a bend through them. w0: each pipe's say in the fit
+// (0: judged against the curve, not part of it).
+inline std::vector<double> rankLine(const std::vector<double>& x, const std::vector<double>& y, std::vector<double> w0 = {}) {
+    const size_t n = x.size(); if (w0.empty()) w0.assign(n, 1.0);
+    std::vector<double> w = w0, fit(n, 0.0);
+    double xm = 0, sw0 = 0; for (size_t i = 0; i < n; ++i) { xm += w0[i] * x[i]; sw0 += w0[i]; } xm /= std::max(1e-9, sw0);
+    double lo = 1e9, hi = -1e9; for (size_t i = 0; i < n; ++i) if (w0[i] > 0) { lo = std::min(lo, x[i]); hi = std::max(hi, x[i]); }
+    for (int it = 0; it < 25; ++it) {
+        double S[3][4] = {};
+        for (size_t i = 0; i < n; ++i) { const double t = x[i] - xm, b3[3] = { 1, t, t * t };
+            for (int a = 0; a < 3; ++a) { for (int c = 0; c < 3; ++c) S[a][c] += w[i] * b3[a] * b3[c]; S[a][3] += w[i] * b3[a] * y[i]; } }
+        bool ok = true;
+        for (int a = 0; a < 3 && ok; ++a) { int pv = a; for (int r = a + 1; r < 3; ++r) if (std::fabs(S[r][a]) > std::fabs(S[pv][a])) pv = r;
+            for (int c = 0; c < 4; ++c) std::swap(S[a][c], S[pv][c]);
+            if (std::fabs(S[a][a]) < 1e-12) { ok = false; break; }
+            for (int r = 0; r < 3; ++r) if (r != a) { const double f = S[r][a] / S[a][a]; for (int c = 0; c < 4; ++c) S[r][c] -= f * S[a][c]; } }
+        const double c0 = ok ? S[0][3] / S[0][0] : 0, c1 = ok ? S[1][3] / S[1][1] : 0, c2 = ok ? S[2][3] / S[2][2] : 0;
+        auto at = [&](double xx) { const double e = xx < lo ? lo : xx > hi ? hi : xx, t = e - xm; return c0 + c1 * t + c2 * t * t + (c1 + 2 * c2 * t) * (xx - e); };
+        std::vector<double> rs;
+        for (size_t i = 0; i < n; ++i) { fit[i] = at(x[i]); if (w0[i] > 0) rs.push_back(std::fabs(y[i] - fit[i])); }
+        if (rs.empty()) break;
+        std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end());
+        const double sg = std::max(1e-3, rs[rs.size() / 2] / 0.6745);
+        for (size_t i = 0; i < n; ++i) { const double u = std::fabs(y[i] - fit[i]) / (4.685 * sg); w[i] = w0[i] * (u >= 1 ? 0 : (1 - u * u) * (1 - u * u)); }
+    }
+    return fit;
+}
+// The pipes a rank's level curve is fitted from: not those more than 8 dB under the rank's own 75th percentile (a
+// weak regime; a stop is never meant to fall 8 dB under itself from one stretch of the compass to the next)
+inline std::vector<double> levelWeights(const std::vector<double>& lev) {
+    std::vector<double> s = lev; std::sort(s.begin(), s.end());
+    const double p75 = s[std::min(s.size() - 1, (size_t)(0.75 * (s.size() - 1) + 0.5))];
+    std::vector<double> w(lev.size()); for (size_t i = 0; i < lev.size(); ++i) w[i] = lev[i] >= p75 - 8.0 ? 1.0 : 0.0;
+    return w;
 }
 
 struct Options {

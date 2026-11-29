@@ -1,5 +1,5 @@
-// regulate survey.txt targets.txt uneven.txt [timbreTol]: from a survey (engine_voicer survey), each rank's smooth
-// curves of level and brightness (judge::rankCurve, as the pipe test judges them), written as the voicer's TARGETS
+// regulate survey.txt targets.txt uneven.txt [timbreTol]: from a survey (engine_voicer survey), each rank's regulation
+// curves of level and brightness (judge::rankLine, as the pipe test judges them), written as the voicer's TARGETS
 // (rank label, key, level dB, brightness) and the pipes off them by more than the tolerances (rank label, key).
 // Each rank's spread about its curves is printed (dB; brightness as log2).
 #include "engine/Engine.hpp"
@@ -42,9 +42,10 @@ int main(int argc, char** argv) {
         std::vector<double> x, lv, xb, lb; std::vector<size_t> bi;
         for (size_t i = 0; i < ps.size(); ++i) { const double s = 12 * std::log2(judge::pipeHz(r, ps[i].key) / 440.0); x.push_back(s); lv.push_back(ps[i].level);
             if (ps[i].bright > 0) { xb.push_back(s); lb.push_back(std::log2(ps[i].bright)); bi.push_back(i); } }
-        const auto lf = judge::rankCurve(x, lv);
+        const auto lw = judge::levelWeights(lv);
+        const auto lf = judge::rankCurve(x, lv, lw);
         std::vector<double> bfit(ps.size(), NAN);
-        if (xb.size() >= 5) { const auto bf = judge::rankCurve(xb, lb); for (size_t j = 0; j < bi.size(); ++j) bfit[bi[j]] = bf[j]; }
+        if (xb.size() >= 5) { std::vector<double> wb; for (size_t j : bi) wb.push_back(lw[j]); const auto bf = judge::rankCurve(xb, lb, wb); for (size_t j = 0; j < bi.size(); ++j) bfit[bi[j]] = bf[j]; }
         double ls = 0, lm = 0, bs = 0, bm = 0; int nl = 0, nb = 0, cb = 0;
         for (size_t i = 0; i < ps.size(); ++i) {
             const double dl = ps[i].level - lf[i]; ls += dl * dl; lm = std::max(lm, std::fabs(dl));

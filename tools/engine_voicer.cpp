@@ -340,9 +340,33 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
             if (ok) { spec = s; res.ok = true; res.how = "within the limits, not the margin: " + label(cs); res.verdict = describe(v); return; }
         }
     };
+    // regulation's quick look: one strike at the first rate, before the candidate is cut to pitch and judged; one whose
+    // level or brightness is further than 1.5 x its margin from its rank's curves goes no further (the cut moves
+    // its pitch a few per cent, its level a fraction of a dB)
+    double tLevel = NAN, tBright = NAN; targetFor(p.rank, p.key, tLevel, tBright);
+    auto glance = [&](const Spec& s, double& bad) {
+        if (std::isnan(tLevel) && std::isnan(tBright)) return true;
+        put(s);
+        judge::Rig& g = *b.rigs[0];
+        const double f = judge::pipeHz(p.rank, p.key);
+        g.reset(); g.draw(p.rank); g.run(0.05); g.send(0x90, p.key, 100);
+        const double hold = judge::holdFor(f); g.run(hold);
+        const auto x = g.tail(std::max(std::min(0.4, hold / 3), std::min(20.0 / f, hold / 2)));
+        g.send(0x80, p.key, 64); g.run(0.2);
+        const double lv = judge::rmsDb(x.data(), (int)x.size());
+        if (lv < -75) { bad = 1000; return false; }
+        const double m = 1.5 * judge::gMargin;
+        const double dl = std::isnan(tLevel) ? 0 : std::fabs(lv - tLevel) / (judge::kLevelTol * m);
+        double db = 0;
+        if (!std::isnan(tBright) && f < 0.145 * g.fs) { const double br = judge::centroidHarm(x.data(), (int)x.size(), f, g.fs); if (br > 0) db = std::fabs(std::log2(br / tBright)) / (judge::kTimbreTol * m); }
+        if (std::getenv("TRACE")) std::fprintf(stderr, "  glance %s %d: level %.1f dB (target %.1f), off x%.2f, x%.2f of 1.5 margins\n", rankLabel(p.rank).c_str(), p.key, lv, tLevel, dl, db);
+        if (dl <= 1 && db <= 1) return true;
+        bad = 50 + std::max(dl, db); return false;
+    };
     auto attempt = [&](const std::vector<const Change*>& cs, double& bad) {
         Spec s = spec;
         if (!build(cs, s)) { bad = 2000; note(cs, bad, "could not be rebuilt"); return false; }
+        if (!glance(s, bad)) { note(cs, bad, "off its rank's level or brightness at a glance"); return false; }
         if (!tune<Spec>(b, p, s, put)) { bad = 1500; note(cs, bad, "could not be cut to pitch"); return false; }
         put(s);
         auto v = b.judgeAll(p, quick);

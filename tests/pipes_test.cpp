@@ -152,18 +152,20 @@ static void everyPipe() {
         if (row.fail) std::printf("      %s\n", row.bad.substr(0, 600).c_str());
         check(row.fail == 0, "%s: all %d pipes speak promptly in the right register, in tune, hold, under the tremulant, and die within a semitone", kRanks[r].name, row.pipes);
     }
-    // regulation: every rank even in level and brightness about its own smooth curves (judge::rankCurve)
-    std::printf("   regulation (each pipe against its rank's smooth curve): level within %.1f dB, brightness within %.0f %%\n", judge::kLevelTol, 100 * (std::exp2(judge::kTimbreTol) - 1));
+    // regulation: every rank even in level and brightness about its own regulation curves (judge::rankLine)
+    std::printf("   regulation (each pipe against its rank's regulation curve): level within %.1f dB, brightness within %.0f %%\n", judge::kLevelTol, 100 * (std::exp2(judge::kTimbreTol) - 1));
     std::printf("   %-26s %8s %6s %10s %6s\n", "rank", "level dB", "off", "bright %", "off");
     for (int r = 0; r < kNumRanks; ++r) {
         const Row& row = rows[(size_t)r];
         if (row.x.size() < 5) continue;
-        const auto lf = judge::rankCurve(row.x, row.lev);
+        const auto lw = judge::levelWeights(row.lev);
+        const auto lf = judge::rankCurve(row.x, row.lev, lw);
         double wl = 0; int nl = 0; std::string bad;
         for (size_t i = 0; i < lf.size(); ++i) { const double d = row.lev[i] - lf[i]; wl = std::max(wl, std::fabs(d)); if (std::fabs(d) > judge::kLevelTol) { ++nl; char b[40]; std::snprintf(b, sizeof b, " %d:%+.1fdB", row.keys[i], d); bad += b; } }
         double wb = 0; int nb = 0;
         if (row.xb.size() >= 5) {
-            const auto bf = judge::rankCurve(row.xb, row.br);
+            std::vector<double> wq; for (int k : row.keysB) { double w = 1; for (size_t j = 0; j < row.keys.size(); ++j) if (row.keys[j] == k) w = lw[j]; wq.push_back(w); }
+            const auto bf = judge::rankCurve(row.xb, row.br, wq);
             for (size_t i = 0; i < bf.size(); ++i) { const double d = row.br[i] - bf[i]; wb = std::max(wb, std::fabs(d)); if (std::fabs(d) > judge::kTimbreTol) { ++nb; char b[40]; std::snprintf(b, sizeof b, " %d:%+.0f%%", row.keysB[i], 100 * (std::exp2(d) - 1)); bad += b; } }
         }
         std::printf("   %-26s %8.1f %6d %10.0f %6d\n", kRanks[r].name, wl, nl, 100 * (std::exp2(wb) - 1), nb);
