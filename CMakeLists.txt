@@ -112,7 +112,7 @@ if(PIPE_BUILD_TESTS)
     target_link_libraries(pipe_engine_voicer PRIVATE pipe_dsp_support pipe_organ_data Threads::Threads)
     # regulation: each reed rank built in one regime (reed_regime), and the ranks' level and brightness curves from a
     # survey (regulate)
-    foreach(t reed_regime regulate)
+    foreach(t reed_regime regulate flue_seed)
       add_executable(pipe_${t} tools/${t}.cpp)
       target_include_directories(pipe_${t} PRIVATE src tools)
       target_link_libraries(pipe_${t} PRIVATE pipe_dsp_support pipe_organ_data Threads::Threads)
