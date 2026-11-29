@@ -52,6 +52,24 @@ static std::vector<int> rates() {
 }
 
 // One thread's engines, one per rate.
+// TARGETS=file: regulation, a line "rank name<TAB>key<TAB>level dB<TAB>brightness" a pipe (the rank's smooth curves at
+// that pipe, tools/regulate.py); a pipe is then judged against them too (judge::Verdict::evenOk)
+static void targetFor(int rank, int key, double& level, double& bright) {
+    static const std::map<std::pair<std::string, int>, std::pair<double, double>> t = [] {
+        std::map<std::pair<std::string, int>, std::pair<double, double>> m;
+        if (const char* path = std::getenv("TARGETS")) if (FILE* f = std::fopen(path, "r")) {
+            char line[512];
+            while (std::fgets(line, sizeof line, f)) {
+                char* a = std::strchr(line, '\t'); if (!a) continue; int k; double l, b;
+                if (std::sscanf(a + 1, "%d\t%lf\t%lf", &k, &l, &b) == 3) m[{ std::string(line, a), k }] = { l, b };
+            }
+            std::fclose(f);
+        }
+        return m;
+    }();
+    const auto it = t.find({ kRanks[rank].name, key });
+    if (it != t.end()) { level = it->second.first; bright = it->second.second; }
+}
 struct Bench {
     std::vector<std::unique_ptr<judge::Rig>> rigs;
     Bench() { for (int fs : rates()) rigs.push_back(std::make_unique<judge::Rig>(fs)); }
@@ -64,8 +82,9 @@ struct Bench {
         }
     }
     // every rate; with o.stopEarly the next rate is heard only when this one passes
-    std::vector<judge::Verdict> judgeAll(const PipeRef& p, const judge::Options& o) {
+    std::vector<judge::Verdict> judgeAll(const PipeRef& p, const judge::Options& o0) {
         std::vector<judge::Verdict> v;
+        judge::Options o = o0; targetFor(p.rank, p.key, o.levelTarget, o.brightTarget);
         for (auto& g : rigs) { v.push_back(judge::judgePipe(*g, p.rank, p.key, o)); if (o.stopEarly && !v.back().pass()) break; }
         return v;
     }
@@ -83,9 +102,9 @@ static double badness(const std::vector<judge::Verdict>& v) { double b = 0; for 
 static std::string describe(const std::vector<judge::Verdict>& v) {
     std::string s; const auto rs = rates();
     for (size_t i = 0; i < v.size(); ++i) {
-        char b[300];
-        std::snprintf(b, sizeof b, "%s%d: %s [level %.1f dB first %+.2f again %+.2f hold %.2f c %.1f dB vel %.2f trem %+.1f c %+.1f dB speech %.0f per let go %.0f c]",
-            i ? " | " : "", rs[i] / 1000, v[i].fault().c_str(), v[i].level, v[i].first, v[i].again, v[i].holdWorst, v[i].holdLevel, v[i].velWorst, v[i].tremCents, v[i].tremLevel, v[i].speechPeriods, v[i].release);
+        char b[400];
+        std::snprintf(b, sizeof b, "%s%d: %s [level %.1f dB bright %.2f first %+.2f again %+.2f hold %.2f c %.1f dB vel %.2f trem %+.1f c %+.1f dB speech %.0f per let go %.0f c]",
+            i ? " | " : "", rs[i] / 1000, v[i].fault().c_str(), v[i].level, v[i].bright, v[i].first, v[i].again, v[i].holdWorst, v[i].holdLevel, v[i].velWorst, v[i].tremCents, v[i].tremLevel, v[i].speechPeriods, v[i].release);
         s += b;
     }
     return s;
