@@ -289,8 +289,30 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
     judge::Options quick; quick.stopEarly = true;
     Outcome res;
     double best = 1e18; std::vector<const Change*> bestCs;
+    std::vector<std::pair<double, std::vector<const Change*>>> tried;   // every candidate that was built and cut to pitch, by badness
     auto note = [&](const std::vector<const Change*>& cs, double bad, const std::string& what) {
+        if (bad < 1500) tried.push_back({ bad, cs });
         if (bad < best) { best = bad; bestCs = cs; res.how = "nearest: " + label(cs); res.verdict = what; }
+    };
+    // None passes inside the margin: the nearest few heard in full, and the nearest of them that passes the limits
+    // themselves (margin 1, as the pipe test holds every pipe) kept, marked as such in the report.
+    auto withinLimits = [&]() {
+        std::sort(tried.begin(), tried.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        judge::Options full;
+        int heard = 0;
+        for (size_t i = 0; i < tried.size() && heard < 4; ++i) {
+            const auto& cs = tried[i].second;
+            bool dup = false; for (size_t j = 0; j < i; ++j) dup |= tried[j].second == cs;
+            if (dup) continue;
+            ++heard;
+            Spec s = spec;
+            if (!build(cs, s) || !tune<Spec>(b, p, s, put)) continue;
+            put(s);
+            auto v = b.judgeAll(p, full);
+            if (!allPass(v) && fix) { fix(s, v); put(s); v = b.judgeAll(p, full); }
+            bool ok = v.size() == rates().size(); for (auto& x : v) ok = ok && x.passAt(1.0);
+            if (ok) { spec = s; res.ok = true; res.how = "within the limits, not the margin: " + label(cs); res.verdict = describe(v); return; }
+        }
     };
     auto attempt = [&](const std::vector<const Change*>& cs, double& bad) {
         Spec s = spec;
@@ -335,6 +357,7 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
             if (attempt({ base[0], base[1], x }, bad)) return res;
         }
     }
+    if (!std::getenv("MARGIN_ONLY")) withinLimits();
     return res;
 }
 
