@@ -10,7 +10,10 @@
 //                                                               least that keeps its pitch within a semitone as it dies)
 //
 // Environment: ONLY=<rank name part> KEYS=a-b  THREADS=n  RATES=48000,44100  CHECKPOINT=<file> (voice:
-// each finished pipe is appended, so a stopped run resumes).
+// each finished pipe is appended, so a stopped run resumes)  MARGIN=m (voice within m of every limit,
+// judge::gMargin)  KEEP_SPEAK (voice: keep each flue pipe's speaking threshold; by default the voicing starts
+// with none and sets one, inside the search, for a pipe whose only faults are its release or its return after a
+// deep sag).
 //
 // What the voicer may change is what a voicer changes at the voicing machine. A flue pipe: the toe hole
 // (its wind), a harmonic pipe's hole at half its length, the cut-up, the flue (windway) width, the languid (the jet's height against the lip: y0/b),
@@ -88,6 +91,19 @@ static std::string describe(const std::vector<judge::Verdict>& v) {
     return s;
 }
 
+// LIST=file: only the pipes named in it, a line "rank name<TAB>key" each (a survey's report, say, filtered to its fails)
+static bool inList(const char* rank, int key) {
+    static const std::set<std::pair<std::string, int>> list = [] {
+        std::set<std::pair<std::string, int>> l;
+        if (const char* path = std::getenv("LIST")) if (FILE* f = std::fopen(path, "r")) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, f)) { char* t = std::strchr(line, '\t'); if (t) l.insert({ std::string(line, t), std::atoi(t + 1) }); }
+            std::fclose(f);
+        }
+        return l;
+    }();
+    return !std::getenv("LIST") || list.count({ rank, key });
+}
 static std::vector<PipeRef> allPipes() {
     std::vector<PipeRef> out;
     const char* only = std::getenv("ONLY");
@@ -97,6 +113,7 @@ static std::vector<PipeRef> allPipes() {
         const int hi = kRanks[r].division == kPedal ? kPedalHigh : kManualHigh;
         for (int k = kManualLow; k <= hi; ++k) {
             if (k < ka || k > kb) continue;
+            if (!inList(kRanks[r].name, k)) continue;
             if (kRanks[r].lowestKey > 0 && k < kRanks[r].lowestKey) continue;
             const int fi = organ::kOrganPipe[r][k], ri = organ::kOrganReedPipe[r][k];
             if (fi >= 0) out.push_back({ r, k, false, fi });
@@ -128,6 +145,35 @@ static bool tune(Bench& b, const PipeRef& p, Spec& sp, std::function<void(const 
         sp = s1; t0 = t1; c0 = c1;
     }
     return std::fabs(c0) <= 1.0 && std::fabs(sp.trim - 1.f) < 0.08f;   // a pipe whose reading wanders by more is left to the judge
+}
+
+// ---------------------------------------------------------------- the speaking threshold
+// The least threshold (FluePipeSpec::speak) that keeps the pipe's pitch within `aim` cents as it dies, at every
+// rate (judge::releaseGlide, Pykett's semitone), found by halving between 0 and 0.9 of the voiced wind. Returns the
+// worst glide at the threshold chosen; sp.speak is set.
+static double findSpeak(Bench& b, const PipeRef& p, FluePipeSpec& sp, double aim, double from = 0.0) {
+    const double f = judge::pipeHz(p.rank, p.key);
+    auto glide = [&](double speak) {
+        sp.speak = (float)speak; b.install(p, &sp, nullptr);
+        double worst = 0;
+        for (auto& g : b.rigs) {
+            if (f > 0.42 * g->fs) continue;
+            g->reset(); g->draw(p.rank); g->run(0.05);
+            g->send(0x90, p.key, 100); g->run(judge::holdFor(f));
+            const size_t up = g->L.size();
+            g->send(0x80, p.key, 64); g->run(0.4);
+            worst = std::max(worst, judge::releaseGlide(g->L, g->R, up, f, g->fs));
+        }
+        return worst;
+    };
+    const double g0 = glide(from);
+    if (g0 <= aim) return g0;
+    double lo = from, hi = 0, gh = g0; bool ok = false;
+    for (double t : { 0.5, 0.7, 0.9 }) { if (t <= from) continue; const double gt = glide(t); if (gt <= aim) { hi = t; gh = gt; ok = true; break; } lo = t; }
+    if (ok) for (int it = 0; it < 6; ++it) { const double m = 0.5 * (lo + hi), gm = glide(m); if (gm <= aim) { hi = m; gh = gm; } else lo = m; }
+    else { hi = 0.9; gh = glide(hi); }
+    sp.speak = (float)hi; b.install(p, &sp, nullptr);
+    return gh;
 }
 
 // ---------------------------------------------------------------- candidates
@@ -224,33 +270,75 @@ static std::string label(const std::vector<const Change*>& cs) {
 
 struct Outcome { bool ok = false; std::string how, verdict; };
 
+// What the last pipe voiced in each rank needed, tried first on the next: a voicer works along a rank, and
+// neighbouring pipes mostly want the same change (each single change by its label).
+static std::mutex gHintM;
+static std::map<int, std::vector<std::string>> gHint;
+static std::vector<std::string> hintFor(int rank) { std::lock_guard<std::mutex> lk(gHintM); auto it = gHint.find(rank); return it == gHint.end() ? std::vector<std::string>{} : it->second; }
+static void setHint(int rank, const std::vector<std::string>& h) { std::lock_guard<std::mutex> lk(gHintM); gHint[rank] = h; }
+
 // Try the pipe as it is (cut to pitch), then each single change, then pairs of the six single changes
 // that came nearest to passing (of different kinds). The first that passes is kept.
+// fix: given a candidate that fails, may change it (a flue's speaking threshold) and judge it again; returns the
+// new verdicts in v (and true if it changed anything)
 template <class Spec>
 static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<Change>& ch,
-                      std::function<bool(const std::vector<const Change*>&, Spec&)> build) {
+                      std::function<bool(const std::vector<const Change*>&, Spec&)> build,
+                      std::function<bool(Spec&, std::vector<judge::Verdict>&)> fix = nullptr) {
     auto put = [&](const Spec& s) { if constexpr (std::is_same<Spec, FluePipeSpec>::value) b.install(p, &s, nullptr); else b.install(p, nullptr, &s); };
     judge::Options quick; quick.stopEarly = true;
     Outcome res;
     double best = 1e18; std::vector<const Change*> bestCs;
+    std::vector<std::pair<double, std::vector<const Change*>>> tried;   // every candidate that was built and cut to pitch, by badness
     auto note = [&](const std::vector<const Change*>& cs, double bad, const std::string& what) {
+        if (bad < 1500) tried.push_back({ bad, cs });
         if (bad < best) { best = bad; bestCs = cs; res.how = "nearest: " + label(cs); res.verdict = what; }
+    };
+    // None passes inside the margin: the nearest few heard in full, and the nearest of them that passes the limits
+    // themselves (margin 1, as the pipe test holds every pipe) kept, marked as such in the report.
+    auto withinLimits = [&]() {
+        std::sort(tried.begin(), tried.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        judge::Options full;
+        int heard = 0;
+        for (size_t i = 0; i < tried.size() && heard < 4; ++i) {
+            const auto& cs = tried[i].second;
+            bool dup = false; for (size_t j = 0; j < i; ++j) dup |= tried[j].second == cs;
+            if (dup) continue;
+            ++heard;
+            Spec s = spec;
+            if (!build(cs, s) || !tune<Spec>(b, p, s, put)) continue;
+            put(s);
+            auto v = b.judgeAll(p, full);
+            if (!allPass(v) && fix) { fix(s, v); put(s); v = b.judgeAll(p, full); }
+            bool ok = v.size() == rates().size(); for (auto& x : v) ok = ok && x.passAt(1.0);
+            if (ok) { spec = s; res.ok = true; res.how = "within the limits, not the margin: " + label(cs); res.verdict = describe(v); return; }
+        }
     };
     auto attempt = [&](const std::vector<const Change*>& cs, double& bad) {
         Spec s = spec;
         if (!build(cs, s)) { bad = 2000; note(cs, bad, "could not be rebuilt"); return false; }
         if (!tune<Spec>(b, p, s, put)) { bad = 1500; note(cs, bad, "could not be cut to pitch"); return false; }
         put(s);
-        const auto v = b.judgeAll(p, quick);
+        auto v = b.judgeAll(p, quick);
+        if (!allPass(v) && fix) fix(s, v);
         bad = badness(v);
         if (std::getenv("TRACE")) std::fprintf(stderr, "  %s %d [%s] bad %.1f: %s\n", kRanks[p.rank].name, p.key, label(cs).c_str(), bad, describe(v).c_str());   // every attempt, to see why a pipe will not voice
         if (!allPass(v)) { note(cs, bad, describe(v)); return false; }
         // (a pipe that passes is heard in full: the quick judge stops only at a fault)
         spec = s; res.ok = true; res.how = label(cs); res.verdict = describe(v);
+        std::vector<std::string> h; for (auto* c : cs) h.push_back(label({ c })); setHint(p.rank, h);
         return true;
     };
     double bad;
-    if (attempt({}, bad)) return res;
+    if (attempt({}, bad)) { setHint(p.rank, {}); return res; }
+    // the change its neighbour in the rank needed, first (or FIRST="label, label": a voicer's own idea, by the report's labels)
+    {
+        auto h = hintFor(p.rank);
+        if (const char* fe = std::getenv("FIRST")) { h.clear(); std::string f = fe; size_t a = 0; while (a < f.size()) { size_t z = f.find(',', a); if (z == std::string::npos) z = f.size(); std::string l = f.substr(a, z - a); while (!l.empty() && l[0] == ' ') l.erase(0, 1); h.push_back(l); a = z + 1; } }
+        std::vector<const Change*> cs;
+        for (const auto& l : h) for (const Change& c : ch) if (label({ &c }) == l) { cs.push_back(&c); break; }
+        if (!cs.empty() && cs.size() == h.size() && attempt(cs, bad)) return res;
+    }
     std::vector<std::pair<double, size_t>> near;
     for (size_t i = 0; i < ch.size(); ++i) { if (attempt({ &ch[i] }, bad)) return res; near.push_back({ bad, i }); }
     std::sort(near.begin(), near.end());
@@ -270,11 +358,38 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
             if (attempt({ base[0], base[1], x }, bad)) return res;
         }
     }
+    if (!std::getenv("MARGIN_ONLY")) withinLimits();
     return res;
 }
 
+// A flue pipe whose only faults are how it dies (its release) or how it comes back after a deep sag gets a speaking
+// threshold: the least that brings its release within the limit, raised further (by 0.05 of its wind at a time) until
+// it comes back to its note after the sag too.
+static bool needsSpeak(const std::vector<judge::Verdict>& v) {
+    bool any = false;
+    for (auto& x : v) {
+        if (x.silent || x.wrongFirst || x.wrongAgain || x.wrongHold || x.wrongVel || x.wrongTrem) return false;
+        if (!x.firstOk() || !x.againOk() || !x.speechOk() || !x.holdOk() || !x.velOk() || !x.tremOk()) return false;
+        any |= !x.releaseOk() || !x.sagOk() || x.wrongSag;
+    }
+    return any;
+}
 static Outcome voiceFlue(Bench& b, const PipeRef& p, FluePipeSpec& spec) {
+    if (!std::getenv("KEEP_SPEAK")) spec.speak = 0;   // voiced from scratch: a threshold only where this voicing needs one
     const FluePipeSpec orig = spec;
+    judge::Options quick; quick.stopEarly = true;
+    auto fix = [&](FluePipeSpec& s, std::vector<judge::Verdict>& v) {
+        // the judge stops at the first rate that fails; the threshold is sought only for a pipe that otherwise passes
+        if (v.size() < rates().size()) { judge::Options full; v = b.judgeAll(p, full); }
+        if (!needsSpeak(v)) return false;
+        findSpeak(b, p, s, 0.95 * judge::kReleaseLimit * judge::gMargin);
+        v = b.judgeAll(p, quick);
+        while (!allPass(v) && needsSpeak(v) && s.speak < 0.9f) {
+            s.speak = std::min(0.9f, s.speak + 0.05f); b.install(p, &s, nullptr);
+            v = b.judgeAll(p, quick);
+        }
+        return true;
+    };
     return search<FluePipeSpec>(b, p, spec, flueChanges(p.rank, p.key), [&](const std::vector<const Change*>& cs, FluePipeSpec& out) {
         FluePipeSpec base = orig;
         PipeEdit e; for (auto* c : cs) for (auto& ed : c->edits) e.v[ed.first] *= ed.second;
@@ -282,7 +397,7 @@ static Outcome voiceFlue(Bench& b, const PipeRef& p, FluePipeSpec& spec) {
         if (beard >= 0) e.v[kEdBeard] = beard;
         out = base; std::string why;
         return !e.any() || edit::editFlue(p.rank, p.key, base, e, out, why);
-    });
+    }, fix);
 }
 static Outcome voiceReed(Bench& b, const PipeRef& p, ReedPipeSpec& spec) {
     const ReedPipeSpec orig = spec;
@@ -295,6 +410,7 @@ static Outcome voiceReed(Bench& b, const PipeRef& p, ReedPipeSpec& spec) {
 
 int main(int argc, char** argv) {
     setenv("OPUSXIV_THREADS", "1", 1);   // one engine per thread, each on its own core
+    if (const char* m = std::getenv("MARGIN")) judge::gMargin = std::atof(m);   // voice inside the limits (judge::gMargin)
     if (argc < 4) { std::fprintf(stderr, "usage: engine_voicer survey in.bin report | voice in.bin out.bin report\n"); return 1; }
     const std::string mode = argv[1];
     OrganBin bin; std::string why;
@@ -305,11 +421,19 @@ int main(int argc, char** argv) {
     std::mutex io;
 
     if (mode == "survey") {
-        FILE* rep = std::fopen(argv[3], "w");
+        // RESUME: the pipes already in the report are not judged again (a survey run in chunks)
+        std::set<std::pair<std::string, int>> seen;
+        if (std::getenv("RESUME")) if (FILE* f = std::fopen(argv[3], "r")) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, f)) { char* t = std::strchr(line, '\t'); if (!t) continue; seen.insert({ std::string(line, t), std::atoi(t + 1) }); }
+            std::fclose(f);
+        }
+        FILE* rep = std::fopen(argv[3], std::getenv("RESUME") ? "a" : "w");
         auto work = [&] {
             Bench b;
             for (size_t i; (i = next++) < pipes.size();) {
                 const PipeRef& p = pipes[i];
+                if (seen.count({ kRanks[p.rank].name, p.key })) continue;
                 if (p.reed) b.install(p, nullptr, &bin.reeds[(size_t)p.idx]); else b.install(p, &bin.flues[(size_t)p.idx], nullptr);
                 judge::Options o; const auto v = b.judgeAll(p, o);
                 const bool ok = allPass(v); if (!ok) ++bad;
