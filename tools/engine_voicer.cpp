@@ -331,9 +331,10 @@ static Outcome search(Bench& b, const PipeRef& p, Spec& spec, const std::vector<
     };
     double bad;
     if (attempt({}, bad)) { setHint(p.rank, {}); return res; }
-    // the change its neighbour in the rank needed, first
+    // the change its neighbour in the rank needed, first (or FIRST="label, label": a voicer's own idea, by the report's labels)
     {
-        const auto h = hintFor(p.rank);
+        auto h = hintFor(p.rank);
+        if (const char* fe = std::getenv("FIRST")) { h.clear(); std::string f = fe; size_t a = 0; while (a < f.size()) { size_t z = f.find(',', a); if (z == std::string::npos) z = f.size(); std::string l = f.substr(a, z - a); while (!l.empty() && l[0] == ' ') l.erase(0, 1); h.push_back(l); a = z + 1; } }
         std::vector<const Change*> cs;
         for (const auto& l : h) for (const Change& c : ch) if (label({ &c }) == l) { cs.push_back(&c); break; }
         if (!cs.empty() && cs.size() == h.size() && attempt(cs, bad)) return res;
