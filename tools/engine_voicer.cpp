@@ -91,6 +91,19 @@ static std::string describe(const std::vector<judge::Verdict>& v) {
     return s;
 }
 
+// LIST=file: only the pipes named in it, a line "rank name<TAB>key" each (a survey's report, say, filtered to its fails)
+static bool inList(const char* rank, int key) {
+    static const std::set<std::pair<std::string, int>> list = [] {
+        std::set<std::pair<std::string, int>> l;
+        if (const char* path = std::getenv("LIST")) if (FILE* f = std::fopen(path, "r")) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, f)) { char* t = std::strchr(line, '\t'); if (t) l.insert({ std::string(line, t), std::atoi(t + 1) }); }
+            std::fclose(f);
+        }
+        return l;
+    }();
+    return !std::getenv("LIST") || list.count({ rank, key });
+}
 static std::vector<PipeRef> allPipes() {
     std::vector<PipeRef> out;
     const char* only = std::getenv("ONLY");
@@ -100,6 +113,7 @@ static std::vector<PipeRef> allPipes() {
         const int hi = kRanks[r].division == kPedal ? kPedalHigh : kManualHigh;
         for (int k = kManualLow; k <= hi; ++k) {
             if (k < ka || k > kb) continue;
+            if (!inList(kRanks[r].name, k)) continue;
             if (kRanks[r].lowestKey > 0 && k < kRanks[r].lowestKey) continue;
             const int fi = organ::kOrganPipe[r][k], ri = organ::kOrganReedPipe[r][k];
             if (fi >= 0) out.push_back({ r, k, false, fi });
@@ -383,11 +397,19 @@ int main(int argc, char** argv) {
     std::mutex io;
 
     if (mode == "survey") {
-        FILE* rep = std::fopen(argv[3], "w");
+        // RESUME: the pipes already in the report are not judged again (a survey run in chunks)
+        std::set<std::pair<std::string, int>> seen;
+        if (std::getenv("RESUME")) if (FILE* f = std::fopen(argv[3], "r")) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, f)) { char* t = std::strchr(line, '\t'); if (!t) continue; seen.insert({ std::string(line, t), std::atoi(t + 1) }); }
+            std::fclose(f);
+        }
+        FILE* rep = std::fopen(argv[3], std::getenv("RESUME") ? "a" : "w");
         auto work = [&] {
             Bench b;
             for (size_t i; (i = next++) < pipes.size();) {
                 const PipeRef& p = pipes[i];
+                if (seen.count({ kRanks[p.rank].name, p.key })) continue;
                 if (p.reed) b.install(p, nullptr, &bin.reeds[(size_t)p.idx]); else b.install(p, &bin.flues[(size_t)p.idx], nullptr);
                 judge::Options o; const auto v = b.judgeAll(p, o);
                 const bool ok = allPass(v); if (!ok) ++bad;

@@ -284,8 +284,13 @@ public:
     // The pipe test's and the voicer's hook: only this rank of a drawn stop sounds (a mixture's rank on its
     // own); -1 = all.
     void setSoloRank(int r) { soloRank = r; }
+    // The pipes it plays are the organ as it is to be built, so the pallets are sized for them (sizePallets), as the
+    // organ's own are for its pipes: a pipe voiced against a pallet sized for another would leave the voicer judging
+    // a chest that is not the one shipped. (A Workshop edit leaves the pallets as built, as on a real chest.)
     void setVoicingOverride(std::unique_ptr<PipeEditSet> set) {
         pipeEdits = std::move(set); pendingEdits.reset(); editsDirty = false;
+        palletsFromOverride = true;
+        sizePallets();
         std::memset(trimValid, 0, sizeof(trimValid));
     }
     void setPipeEditsText(const std::string& text) {
@@ -839,8 +844,11 @@ private:
                 double a = 0;
                 for (int r = 0; r < kNumRanks; ++r) {
                     if (kRanks[r].division != d) continue;
-                    if (const FluePipeSpec* f = organFlueSpec(r, key)) a += pipeLoad(*f);
-                    else if (const ReedPipeSpec* q = organReedSpec(r, key)) a += q->toe > 0 ? M_PI * 0.25 * q->toe * q->toe : 3.0 * (double)q->w * q->x0;
+                    const FluePipeSpec* f = palletsFromOverride && pipeEdits ? pipeEdits->flueAt(r, key) : nullptr;
+                    const ReedPipeSpec* q = palletsFromOverride && pipeEdits ? pipeEdits->reedAt(r, key) : nullptr;
+                    if (!f && !q) { f = organFlueSpec(r, key); if (!f) q = organReedSpec(r, key); }
+                    if (f) a += pipeLoad(*f);
+                    else if (q) a += q->toe > 0 ? M_PI * 0.25 * q->toe * q->toe : 3.0 * (double)q->w * q->x0;
                 }
                 grooveLoad[d][key] = a;
                 grooveW[d][key] = std::max(kPalletWMin, kPalletLoadFactor * a / kGroovePalletLift);
@@ -852,6 +860,7 @@ private:
     double grooveP[kNumDivisions][128] = {}, grooveMean[kNumDivisions][128] = {}, grooveAp[kNumDivisions][128] = {}, grooveFlow[kNumDivisions] = {}, divInflow[kNumDivisions] = {};
     double grooveW[kNumDivisions][128];   // each key's pallet windway / descent, l + w (sizePallets)
     double grooveLoad[kNumDivisions][128] = {};   // each key's load aperture (m^2, sizePallets)
+    bool palletsFromOverride = false;             // the voicer's pipes size the pallets (setVoicingOverride)
     double qG[kMaxGrooves][kControlBlock];   // each groove's pallet flow, sample by sample, this block
     double pcPrev[kNumDivisions][kControlBlock] = {}; int pcPrevN[kNumDivisions] = {};   // each chest's pressure, last block
     int ownV[kMaxFlueVoices + kMaxReedVoices];   // pipes on chests of their own, this block
