@@ -99,7 +99,8 @@ jobs:
         run: |
           # The runner's default (Azure) package mirror has been unreachable for long stretches;
           # use the main Ubuntu archive for this job, including the manual's browser dependencies.
-          printf 'http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://security.ubuntu.com/ubuntu/\tpriority:2\n' | sudo tee /etc/apt/apt-mirrors.txt
+          # (the runner's own mirror stays last, in case the archive is the one that fails this time)
+          printf 'http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://security.ubuntu.com/ubuntu/\tpriority:2\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libdbus-1-dev
 
@@ -132,6 +133,8 @@ jobs:
 
       - name: Opus 14 header matches its data files
         if: runner.os == 'Linux'
+        id: header
+        continue-on-error: true
         run: python3 tools/opus14_gen.py && git diff --exit-code src/engine/Opus14Data.hpp
 
       - name: Every pipe speaks and is in tune (measured on the sound, 48 and 44.1 kHz)
@@ -155,22 +158,29 @@ jobs:
           g++ -O1 -std=c++17 -Idpf/distrho/src/clap tests/clap_system_test.cpp -o clap_system_test -ldl
           ./clap_system_test build/bin/OpusXIV.clap
 
-      # The user manual is rebuilt on every push, with fresh screenshots of this build's interface
+      # The user manual is rebuilt on every push, with fresh screenshots of this build's interface. It can fail on
+      # its own (a package mirror down, a browser download) without costing the build its zip: the steps after it
+      # still package and upload the plugins, and the manual keeps its last good copy.
       - name: Manual - screenshots (Linux)
         if: runner.os == 'Linux'
+        id: shots
+        continue-on-error: true
         run: |
-          sudo apt-get install -y xvfb xdotool imagemagick libgl1-mesa-dri
-          sudo apt-get install -y fonts-inter || echo "::warning::fonts-inter not available, using fallback font"
+          sudo apt-get -o Acquire::Retries=5 install -y xvfb xdotool imagemagick libgl1-mesa-dri
+          sudo apt-get -o Acquire::Retries=3 install -y fonts-inter || echo "::warning::fonts-inter not available, using fallback font"
           docs/manual/screenshots.sh build/bin/OpusXIV.clap
 
       - name: Manual - node (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.shots.outcome == 'success'
+        continue-on-error: true
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Manual - render PDF (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.shots.outcome == 'success'
+        id: pdf
+        continue-on-error: true
         run: |
           VER=$(sed -nE 's/^project\(pipe VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
           cd docs/manual
@@ -179,7 +189,8 @@ jobs:
           node render.js "$VER" ../../OpusXIV-User-Manual.pdf
 
       - name: Manual - upload (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.pdf.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           retention-days: 1   # kept a day: the zips and manual live on the preview release
@@ -187,7 +198,8 @@ jobs:
           archive: false
 
       - name: Manual - on the latest build (main only)
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: runner.os == 'Linux' && steps.pdf.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -237,8 +249,8 @@ jobs:
       # the build can be downloaded and listened to but no release is published from it
       - name: Release gate (all checks passed)
         run: |
-          echo "engine ${{ steps.engine.outcome }}, tables ${{ steps.tables.outcome }}, pipes ${{ steps.pipes.outcome }}, clap ${{ steps.clap.outcome }}"
-          test "${{ steps.engine.outcome }}" != failure && test "${{ steps.tables.outcome }}" != failure && test "${{ steps.pipes.outcome }}" != failure && test "${{ steps.clap.outcome }}" != failure
+          echo "engine ${{ steps.engine.outcome }}, tables ${{ steps.tables.outcome }}, header ${{ steps.header.outcome }}, pipes ${{ steps.pipes.outcome }}, clap ${{ steps.clap.outcome }}, manual ${{ steps.pdf.outcome }}"
+          test "${{ steps.engine.outcome }}" != failure && test "${{ steps.tables.outcome }}" != failure && test "${{ steps.header.outcome }}" != failure && test "${{ steps.pipes.outcome }}" != failure && test "${{ steps.clap.outcome }}" != failure
 
   release:
     name: Publish release
@@ -294,4 +306,7 @@ jobs:
           if [ "$RESULT" = success ]; then CHECKS="Every check passed."; else CHECKS="Some checks did not pass (the run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID); the plugins built and are here to listen to."; fi
           NOTE="The newest build of OpusXIV, from $SHA7 on main. Download the zip for your system (CLAP, VST3, LV2, and AU on macOS); install steps are in the README and the manual. $CHECKS"
           [ -n "$OLD" ] && NOTE="$NOTE Not rebuilt this time, still from an earlier build: $OLD."
+          NAMES=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/preview" -q '[.assets[].name] | join(" ")')
+          MISSING=""; for f in OpusXIV-windows-x64.zip OpusXIV-macos-universal.zip OpusXIV-linux-x64.zip OpusXIV-User-Manual.pdf; do case " $NAMES " in *" $f "*) ;; *) MISSING="$MISSING $f" ;; esac; done
+          [ -n "$MISSING" ] && NOTE="$NOTE Missing (did not build):$MISSING."
           gh release edit preview --repo "$GITHUB_REPOSITORY" --prerelease=false --latest --title "OpusXIV latest build ($SHA7)" --notes "$NOTE"
