@@ -6,7 +6,14 @@ Every sound comes from a model of a real pipe: an air jet striking the upper lip
 
 ## Download
 
-Get the zip for your system from the [Releases page](https://github.com/78Hz/pipe/releases) (or the latest build under *Actions → Build plugins → Artifacts*).
+The newest build, always at the same links:
+
+- **Windows (x64):** [OpusXIV-windows-x64.zip](https://github.com/78Hz/pipe/releases/latest/download/OpusXIV-windows-x64.zip)
+- **macOS (Apple Silicon + Intel):** [OpusXIV-macos-universal.zip](https://github.com/78Hz/pipe/releases/latest/download/OpusXIV-macos-universal.zip)
+- **Linux (x64):** [OpusXIV-linux-x64.zip](https://github.com/78Hz/pipe/releases/latest/download/OpusXIV-linux-x64.zip)
+- **Manual:** [OpusXIV-User-Manual.pdf](https://github.com/78Hz/pipe/releases/latest/download/OpusXIV-User-Manual.pdf)
+
+Every push to `main` rebuilds them (the [latest build](https://github.com/78Hz/pipe/releases/latest) release says which commit they come from, and whether every check passed). The `v0.x` releases further down the Releases page are of the earlier instrument, Pipe.
 
 | System | Copy these | To |
 |---|---|---|
