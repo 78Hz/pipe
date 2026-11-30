@@ -26,9 +26,10 @@ constexpr RoomShape kRoomShapes[kNumLiteShapes] = {
     { 0.0f, 1.0f, 0.30f, 6.f, 5.f },      // dry
 };
 
-// recalibrated 2026-11-17 against dry on the voiced Opus 14 pipes (tests/render_test.cpp, section 7): village
-// -3.2 dB, abbey +3.0, cathedral -4.5, hall -4.1 at full mix with the earlier values 0.598 0.430 0.546 0.744
-constexpr float kLiteWetNorm[kNumLiteShapes] = { 0.859f, 0.304f, 0.917f, 1.193f, 1.f };
+// recalibrated 2026-11-30 against dry over the six chords the render test now plays (tests/render_test.cpp, section
+// 7; one chord had set them before, and a single chord sits on a room's resonances): village +2.7 dB, abbey -3.7,
+// cathedral +1.8, hall +3.1 at full mix with the earlier values 0.859 0.304 0.917 1.193
+constexpr float kLiteWetNorm[kNumLiteShapes] = { 0.630f, 0.465f, 0.745f, 0.998f, 1.f };
 
 struct DelayLine {
     std::vector<float> buf; int w = 0, mask = 0;
