@@ -158,7 +158,7 @@ protected:
         // the sheet: paper (or the chosen ground) inside a thin ruled border
         fill(0, 0, kW, kH, frameCol);
         fill(8, 8, kW - 16, kH - 16, lcd);
-        beginPath(); rect(8.75f, 8.75f, kW - 17.5f, kH - 17.5f); strokeColor(ink); strokeWidth(1.5f); stroke();
+        beginPath(); rect(8.5f, 8.5f, kW - 17.f, kH - 17.f); strokeColor(ink); strokeWidth(kRule); stroke();
 
         drawHeader();
         drawDrawerTabs();
@@ -188,8 +188,8 @@ protected:
         if (!toast.empty())
         {
             const float w = 520;
-            fill(kW / 2 - w / 2, kH - 60, w, 34, ink);
-            text(kW / 2, kH - 43, toast, 20, lcd, ALIGN_CENTER | ALIGN_MIDDLE);
+            beginPath(); roundedRect(kW / 2 - w / 2, kH - 60, w, 34, 3); fillColor(accent); NanoVG::fill();
+            textLetterSpacing(0.6f); text(kW / 2, kH - 43, toast, 18, accentOn, ALIGN_CENTER | ALIGN_MIDDLE); textLetterSpacing(0.f);
         }
     }
 
@@ -335,9 +335,12 @@ private:
     void addDrag(float x, float y, float w, float h, int param) { hits.push_back({ x, y, w, h, nullptr, param }); }
 
     void fill(float x, float y, float w, float h, Color c) { beginPath(); rect(x, y, w, h); fillColor(c); NanoVG::fill(); }
-    void frame(float x, float y, float w, float h, float t = 1.5f)
+    // Line weights: kRule (1 px ink) for the sheet's edge and the section rules, kLine for the drawings (keys,
+    // knobs, pipes), and hairlines (1 px of `hair`, the ink at 30 %) for frames and dividers. No dashed rules.
+    static constexpr float kRule = 1.f, kLine = 0.75f;
+    void frame(float x, float y, float w, float h, float t = 1.f)
     {
-        beginPath(); rect(x + t * 0.5f, y + t * 0.5f, w - t, h - t); strokeColor(ink); strokeWidth(t); stroke();
+        beginPath(); roundedRect(x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 3.f); strokeColor(t > 1.2f ? ink : hair); strokeWidth(1.f); stroke();
     }
     // Sizes in this file were set for the earlier pixel font; Plex Sans Condensed reads the same at 0.78 of them
     static constexpr float kFontScale = 0.78f;
@@ -348,6 +351,12 @@ private:
         if (c.alpha == 0.f) c = ink;
         fontSize(size); fillColor(c); textAlign(align); NanoVG::text(x, y, s.c_str(), nullptr);
     }
+    // a label: small capitals, letter-spaced, in the second ink unless told
+    void cap(float x, float y, const std::string& s, Color c = Color(0, 0, 0, 0.f), int align = ALIGN_LEFT | ALIGN_MIDDLE, float size = 13.5f)
+    {
+        if (c.alpha == 0.f) c = ink2;
+        textLetterSpacing(0.95f); text(x, y, upper(s), size, c, align); textLetterSpacing(0.f);
+    }
     // bold (the headings and the name)
     void textB(float x, float y, const std::string& s, float size, Color c, int align = ALIGN_LEFT | ALIGN_MIDDLE)
     {
@@ -355,62 +364,81 @@ private:
     }
     void titleBar(float x, float y, float w, const std::string& left, const std::string& right = "")
     {
-        // a heading ruled underneath (line drawing), not a filled bar
-        textB(x + 2, y + 13, left, 21, ink);
-        if (!right.empty()) text(x + w - 2, y + 13, right, 21, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
-        hline(x, y + 26, w);
+        // a heading ruled underneath with a hairline
+        textLetterSpacing(0.8f); textB(x + 1, y + 13, left, 19, ink); textLetterSpacing(0.f);
+        if (!right.empty()) cap(x + w - 1, y + 13, right, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+        hline(x, y + 26, w, true);
     }
+    // off: a hairline frame; on: the accent
     void button(float x, float y, float w, float h, const std::string& label, bool on, std::function<void()> f, float size = 21.f)
     {
-        if (on) fill(x, y, w, h, ink);
-        frame(x, y, w, h);
-        text(x + w / 2, y + h / 2 + 1, label, size, on ? lcd : ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        beginPath(); roundedRect(x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 3.f);
+        if (on) { fillColor(accent); NanoVG::fill(); }
+        strokeColor(on ? accent : hair); strokeWidth(1.f); stroke();
+        textLetterSpacing(0.6f);
+        text(x + w / 2, y + h / 2 + 1, label, std::min(size, 19.f), on ? accentOn : ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        textLetterSpacing(0.f);
         if (f) addHit(x, y, w, h, std::move(f));
     }
+    // a gauge: a hairline track ticked at its ends, the value as an accent line ending in a dot
     void segBar(float x, float y, float w, float h, int n, float frac)
     {
-        const float gap = 2.f, sw = (w - gap * (n - 1)) / n;
-        const int on = (int)std::round(std::max(0.f, std::min(1.f, frac)) * n);
-        for (int i = 0; i < n; ++i) fill(x + i * (sw + gap), y, sw, h, i < on ? ink : ghost);
+        (void)n;
+        const float cy = y + h / 2.f, f = std::max(0.f, std::min(1.f, frac));
+        beginPath(); moveTo(x, cy); lineTo(x + w, cy); strokeColor(hair); strokeWidth(1.f); stroke();
+        beginPath(); moveTo(x, cy - 3); lineTo(x, cy + 3); moveTo(x + w, cy - 3); lineTo(x + w, cy + 3); strokeColor(ink2); strokeWidth(kLine); stroke();
+        if (f > 0.f)
+        {
+            beginPath(); moveTo(x, cy); lineTo(x + w * f, cy); strokeColor(accent); strokeWidth(1.75f); stroke();
+            beginPath(); circle(x + w * f, cy, 2.75f); fillColor(accent); NanoVG::fill();
+        }
     }
+    // a knob: a ticked scale, the value as an accent arc, a fine dial and pointer
     void knob(float cx, float cy, int param, const std::string& label, const std::string& value)
     {
         const ParamInfo& pi = paramInfo(param);
-        const float frac = (pv[param] - pi.min) / (pi.max - pi.min);
-        beginPath(); circle(cx, cy, 30); strokeColor(ink); strokeWidth(1.5f); stroke();
-        const float a = (-135.f + 270.f * frac - 90.f) * (float)M_PI / 180.f;
-        beginPath(); moveTo(cx + std::cos(a) * 8, cy + std::sin(a) * 8); lineTo(cx + std::cos(a) * 26, cy + std::sin(a) * 26); strokeWidth(2); stroke();
-        text(cx, cy + 46, label, 19, ink, ALIGN_CENTER | ALIGN_MIDDLE);
-        fontSize(20);
-        Rectangle<float> b; textBounds(0, 0, value.c_str(), nullptr, b);
-        const float vw = b.getWidth() + 12;
-        frame(cx - vw / 2, cy + 58, vw, 22, 1.f);
-        text(cx, cy + 69, value, 20, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        const float frac = std::max(0.f, std::min(1.f, (pv[param] - pi.min) / (pi.max - pi.min)));
+        const float a0 = 0.75f * (float)M_PI, span = 1.5f * (float)M_PI, av = a0 + span * frac;
+        beginPath();
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float a = a0 + span * i / 10.f, r1 = 29.f, r2 = i % 5 == 0 ? 34.f : 32.f;
+            moveTo(cx + std::cos(a) * r1, cy + std::sin(a) * r1); lineTo(cx + std::cos(a) * r2, cy + std::sin(a) * r2);
+        }
+        strokeColor(ink2); strokeWidth(kLine); stroke();
+        beginPath(); arc(cx, cy, 26, a0, a0 + span, NanoVG::CW); strokeColor(hair); strokeWidth(1.f); stroke();
+        if (frac > 0.001f) { beginPath(); arc(cx, cy, 26, a0, av, NanoVG::CW); strokeColor(accent); strokeWidth(1.75f); lineCap(ROUND); stroke(); lineCap(BUTT); }
+        beginPath(); circle(cx, cy, 17); strokeColor(ink); strokeWidth(1.f); stroke();
+        beginPath(); moveTo(cx + std::cos(av) * 6, cy + std::sin(av) * 6); lineTo(cx + std::cos(av) * 15, cy + std::sin(av) * 15); strokeWidth(1.25f); lineCap(ROUND); stroke(); lineCap(BUTT);
+        cap(cx, cy + 46, label, ink2, ALIGN_CENTER | ALIGN_MIDDLE, 14.f);
+        text(cx, cy + 66, value, 19, accent, ALIGN_CENTER | ALIGN_MIDDLE);
         addDrag(cx - 34, cy - 34, 68, 68 + 48, param);
     }
     void stepper(float x, float y, float w, const std::string& label, const std::string& value,
                  std::function<void()> minus, std::function<void()> plus, float valueW = 110.f)
     {
         text(x, y + 20, label, 20);
-        const float bx = x + w - (44 + 6 + valueW + 6 + 44);
-        button(bx, y, 44, 40, "-", false, std::move(minus), 26);
-        frame(bx + 50, y, valueW, 40);
-        text(bx + 50 + valueW / 2, y + 21, value, 20, ink, ALIGN_CENTER | ALIGN_MIDDLE);
-        button(bx + 56 + valueW, y, 44, 40, "+", false, std::move(plus), 26);
+        const float bx = x + w - (40 + valueW + 40);
+        beginPath(); roundedRect(bx + 0.5f, y + 4.5f, 80 + valueW - 1, 31, 3); strokeColor(hair); strokeWidth(1.f); stroke();
+        beginPath(); moveTo(bx + 40, y + 5); lineTo(bx + 40, y + 35); moveTo(bx + 40 + valueW, y + 5); lineTo(bx + 40 + valueW, y + 35); stroke();
+        text(bx + 20, y + 20, "-", 24, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        text(bx + 40 + valueW / 2, y + 21, value, 20, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        text(bx + 60 + valueW, y + 20, "+", 24, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+        addHit(bx, y, 40, 40, std::move(minus));
+        addHit(bx + 40 + valueW, y, 40, 40, std::move(plus));
     }
     void paramStepper(float x, float y, float w, const std::string& label, int param, float step, const char* f, float mul = 1.f, float valueW = 110.f)
     {
         stepper(x, y, w, label, fmt(f, pv[param] * mul),
                 [this, param, step] { nudge(param, -step); }, [this, param, step] { nudge(param, step); }, valueW);
     }
-    void hline(float x, float y, float w, bool dashed = false)
+    // a rule: ink, or a hairline (`light`; the old dashed rules)
+    void hline(float x, float y, float w, bool light = false)
     {
-        beginPath();
-        if (dashed) for (float xx = x; xx < x + w; xx += 10) { moveTo(xx, y); lineTo(std::min(x + w, xx + 5), y); }
-        else { moveTo(x, y); lineTo(x + w, y); }
-        strokeColor(dashed ? ink2 : ink); strokeWidth(1.5f); stroke();
+        beginPath(); moveTo(x, y + 0.5f); lineTo(x + w, y + 0.5f);
+        strokeColor(light ? hair : ink); strokeWidth(kRule); stroke();
     }
-    void vline(float x, float y, float h) { beginPath(); moveTo(x, y); lineTo(x, y + h); strokeColor(ink); strokeWidth(1.5f); stroke(); }
+    void vline(float x, float y, float h) { beginPath(); moveTo(x + 0.5f, y); lineTo(x + 0.5f, y + h); strokeColor(hair); strokeWidth(1.f); stroke(); }
 
     // ======================================================= parameter helpers
     void setParam(int id, float v)
@@ -452,22 +480,29 @@ private:
     // ============================================================== header
     void drawHeader()
     {
-        textB(24, 36, "OPUS XIV", 40, ink);
-        text(206, 28, "PASI OPUS 14", 18, ink2);
-        text(206, 46, fmt("4 DIVISIONS · %.0f STOPS", (double)organ::kNumOrganStops), 18, ink2);
+        textLetterSpacing(1.f); textB(24, 37, "OPUS XIV", 40, ink); textLetterSpacing(0.f);
+        cap(206, 29, "PASI OPUS 14");
+        cap(206, 46, fmt("4 DIVISIONS · %.0f STOPS", (double)organ::kNumOrganStops));
         static const char* const themes[3] = { "DRAFTING", "BLUEPRINT", "NIGHT" };
-        button(470, 16, 120, 38, themes[theme], false, [this] { setTheme(theme + 1); }, 18);
+        button(470, 17, 120, 34, themes[theme], false, [this] { setTheme(theme + 1); }, 17);
+        // the accent: a swatch and its name; a click takes the next
+        {
+            const float bx = 598, bw = 140;
+            button(bx, 17, bw, 34, "", false, [this] { setTheme(theme, accentIdx + 1); });
+            beginPath(); circle(bx + 16, 34, 5); fillColor(accent); NanoVG::fill();
+            cap(bx + 28, 35, kAccentNames[accentIdx], ink, ALIGN_LEFT | ALIGN_MIDDLE, 13.5f);
+        }
         // combination / preset bar
-        const float px = kW - 22 - (40 + 6 + 340 + 6 + 40 + 6 + 74);
-        button(px, 16, 40, 38, "<", false, [this] { stepPreset(-1); }, 24);
-        frame(px + 46, 16, 340, 38);
+        const float px = kW - 22 - (34 + 6 + 340 + 6 + 34 + 6 + 84);
+        button(px, 17, 34, 34, "<", false, [this] { stepPreset(-1); }, 20);
+        frame(px + 40, 17, 340, 34);
         std::string label = presetLabel;
         if (label.size() > 30) label = label.substr(0, 30);
-        text(px + 58, 36, label, 21);
-        if (dirty) text(px + 46 + 330, 36, "*", 24, ink, ALIGN_RIGHT | ALIGN_MIDDLE);
-        addHit(px + 46, 16, 340, 38, [this] { screen = kScrPresets; scanUserPresets(); });
-        button(px + 392, 16, 40, 38, ">", false, [this] { stepPreset(1); }, 24);
-        button(px + 438, 16, 74, 38, "SAVE", true, [this] { screen = kScrPresets; scanUserPresets(); nameFocus = true; });
+        text(px + 52, 35, label, 19);
+        if (dirty) { beginPath(); circle(px + 40 + 324, 34, 3.5f); fillColor(accent); NanoVG::fill(); }
+        addHit(px + 40, 17, 340, 34, [this] { screen = kScrPresets; scanUserPresets(); });
+        button(px + 386, 17, 34, 34, ">", false, [this] { stepPreset(1); }, 20);
+        button(px + 426, 17, 84, 34, "SAVE", true, [this] { screen = kScrPresets; scanUserPresets(); nameFocus = true; }, 17);
         hline(9, 66, kW - 18);
     }
 
@@ -476,7 +511,7 @@ private:
     {
         const float y = kDrawerBottom + 6;
         hline(9, kDrawerBottom, kW - 18);
-        text(22, y + 19, screen == kScrConsole ? "DRAWER ^" : "DRAWER v", 18, ink2);
+        cap(22, y + 19, screen == kScrConsole ? "DRAWER ^" : "DRAWER v");
         static const int order[7] = { kScrWind, kScrTuning, kScrRoom, kScrExpression, kScrVoicing, kScrWorkshop, kScrPresets };
         float x = 112;
         for (int i : order)
@@ -484,13 +519,13 @@ private:
             fontSize(20);
             Rectangle<float> b; textBounds(0, 0, kScreenNames[i], nullptr, b);
             const float w = b.getWidth() / kFontScale + 26;
-            button(x, y + 2, w, 34, kScreenNames[i], screen == i, [this, i] { screen = screen == i ? (int)kScrConsole : i; if (screen == kScrPresets) scanUserPresets(); }, 20);
+            button(x, y + 4, w, 30, kScreenNames[i], screen == i, [this, i] { screen = screen == i ? (int)kScrConsole : i; if (screen == kScrPresets) scanUserPresets(); }, 17);
             x += w + 8;
         }
         const int room = std::max(0, std::min(kNumRooms - 1, (int)pv[kParamRoom]));
         std::string info = std::string(kTuningLabels[(int)pv[kParamTuning]]) + fmt(" · A=%.1f", pv[kParamARef]) + fmt(" · %.0f °C · ", pv[kParamPipeTemp]) + kRoomLabels[room]
                            + (pv[kOutClip] > 1.f ? (on(kParamLimiter) ? " · LIMITING" : " · CLIP!") : "");
-        text(kW - 22, y + 19, info, 19, ink, ALIGN_RIGHT | ALIGN_MIDDLE);
+        cap(kW - 22, y + 19, info, pv[kOutClip] > 1.f ? accent : ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
     }
 
     // ============================================================= console
@@ -501,7 +536,7 @@ private:
     void drawJamb(float x, float w, const int (&divs)[2])
     {
         float y = 78;
-        const float cw = w / 5.f, rowH = 76.f;
+        const float cw = w / 5.f, rowH = 70.f;
         for (int d : divs)
         {
             std::vector<int> stops;
@@ -512,177 +547,241 @@ private:
                 if (sd.type == kStopTremulant && (int)pv[kParamTremTarget] == d) stops.push_back(s);
             }
             int drawn = 0; for (int s : stops) if (on(s)) ++drawn;
-            textB(x, y + 10, divisionName(d), 21, ink);
-            text(x + w, y + 10, fmt("%.0f / ", drawn) + fmt("%.0f DRAWN", (double)stops.size()), 18, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
-            hline(x, y + 24, w, true);
-            y += 32;
+            textLetterSpacing(0.8f); textB(x, y + 10, divisionName(d), 18, ink); textLetterSpacing(0.f);
+            cap(x + w, y + 10, fmt("%.0f / ", drawn) + fmt("%.0f DRAWN", (double)stops.size()), ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+            hline(x, y + 22, w, true);
+            y += 30;
             for (size_t i = 0; i < stops.size(); ++i)
             {
                 const int s = stops[i];
                 const StopDef& sd = kStops[(size_t)s];
-                const float cx = x + cw * ((float)(i % 5) + 0.5f), cy = y + (float)(i / 5) * rowH + 22;
+                const float cx = x + cw * ((float)(i % 5) + 0.5f), cy = y + (float)(i / 5) * rowH + 20;
                 const bool isOn = on(s);
-                if (isOn)
-                {
-                    beginPath(); circle(cx, cy, 20); fillColor(ink); NanoVG::fill();
-                    beginPath(); circle(cx, cy, 24); strokeColor(ink); strokeWidth(1.5f); stroke();
-                }
-                else { beginPath(); circle(cx, cy, 20); strokeColor(ink); strokeWidth(1.5f); stroke(); }
+                // a drawknob: a fine circle; drawn, filled with the accent and ringed a little way out
+                beginPath(); circle(cx, cy, 18);
+                if (isOn) { fillColor(accent); NanoVG::fill(); }
+                strokeColor(isOn ? accent : ink); strokeWidth(1.f); stroke();
+                if (isOn) { beginPath(); circle(cx, cy, 21.5f); strokeColor(accent); strokeWidth(1.f); stroke(); }
                 const bool trem = sd.type == kStopTremulant;
-                text(cx, cy + 1, trem ? std::string("~") : std::string(sd.foot), trem ? 26 : 19, isOn ? lcd : ink, ALIGN_CENTER | ALIGN_MIDDLE);
-                fontSize(14); fillColor(ink); textAlign(ALIGN_CENTER | ALIGN_TOP); textLineHeight(0.95f);
+                text(cx, cy + 1, trem ? std::string("~") : std::string(sd.foot), trem ? 24 : 17, isOn ? accentOn : ink, ALIGN_CENTER | ALIGN_MIDDLE);
+                fontSize(11.5f); fillColor(isOn ? ink : ink2); textAlign(ALIGN_CENTER | ALIGN_TOP); textLineHeight(1.0f); textLetterSpacing(0.6f);
                 const std::string name = trem ? std::string("TREMULANT") : std::string(sd.label);
-                textBox(cx - cw / 2 + 2, cy + 27, cw - 4, name.c_str(), nullptr);
-                addHit(cx - cw / 2, cy - 24, cw, rowH - 4, [this, s] {
+                textBox(cx - cw / 2 + 2, cy + 25, cw - 4, name.c_str(), nullptr);
+                textLetterSpacing(0.f);
+                addHit(cx - cw / 2, cy - 22, cw, rowH - 4, [this, s] {
                     toggle(s);
                     if (kStops[s].type == kStopRank || kStops[s].type == kStopMixture) selRank = kStops[s].rankFirst;
                 });
             }
-            y += (float)((stops.size() + 4) / 5) * rowH + 8;
+            y += (float)((stops.size() + 4) / 5) * rowH + 10;
         }
     }
 
-    void keyboard(float x, float y, float w, float h, int lo, int n, int div)
+    // ------------------------------------------------------------ keyboards
+    // A key is held if its pallet is open on the division (played or coupled): every held key, from the engine's
+    // bit words, not just the last five notes.
+    bool keyHeld(int div, int k) const
     {
-        auto black = [](int k) { const int m = k % 12; return m == 1 || m == 3 || m == 6 || m == 8 || m == 10; };
-        auto lit = [this, div](int k) {
-            for (int i = 0; i < kNumShownNotes; ++i)
-            {
-                const float* nn = &pv[kOutNote0 + i * 4];
-                if (nn[0] < 0) continue;
-                if ((int)nn[0] == k && (((int)nn[1] % 1000) / 100) == div) return true;
-            }
-            return false;
+        if (div < 0 || div >= kNumDivisions || k < 0 || k >= 128) return false;
+        const long m = std::lround(pv[kOutHeld0 + div * kHeldWordsPerDivision + k / 16]);
+        return (m >> (k % 16)) & 1;
+    }
+    static bool isSharp(int k) { const int m = ((k % 12) + 12) % 12; return m == 1 || m == 3 || m == 6 || m == 8 || m == 10; }
+    // A manual drawn to scale in millimetres: naturals 23.5 mm wide and 135 mm long, each with its true plan (a
+    // full-width head, a narrow tail cut round the sharps); sharps 85 mm long in their real slots (the C-E group of
+    // the octave divided in fifths, F-B in sevenths). `lo` is a C. Returns the height drawn.
+    float manualKeys(float x, float y, float w, int lo, int n, int div)
+    {
+        static const float slot[12][2] = { {0,14.1f},{14.1f,28.2f},{28.2f,42.3f},{42.3f,56.4f},{56.4f,70.5f},{70.5f,83.93f},
+                                           {83.93f,97.36f},{97.36f,110.79f},{110.79f,124.21f},{124.21f,137.64f},{137.64f,151.07f},{151.07f,164.5f} };
+        static const int natIdx[12] = { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };
+        int nn = 0; for (int k = lo; k < lo + n; ++k) if (!isSharp(k)) ++nn;
+        const float s = w / (nn * 23.5f), L = 135.f, S = 85.f;
+        auto X = [&](float mm) { return x + mm * s; };
+        auto Y = [&](float mm) { return y + mm * s; };
+        auto natural = [&](int k) {
+            const int pc = k % 12; const float base = (float)((k - lo) / 12) * 164.5f;
+            const float n0 = base + natIdx[pc] * 23.5f, n1 = n0 + 23.5f;
+            float t0 = base + slot[pc][0], t1 = base + slot[pc][1];
+            if (k == lo) t0 = n0;
+            if (k == lo + n - 1) t1 = n1;
+            beginPath();
+            moveTo(X(t0), Y(0)); lineTo(X(t1), Y(0)); lineTo(X(t1), Y(S)); lineTo(X(n1), Y(S)); lineTo(X(n1), Y(L));
+            lineTo(X(n0), Y(L)); lineTo(X(n0), Y(S)); lineTo(X(t0), Y(S)); closePath();
+            return std::make_pair(n0, n1);
         };
-        int nw = 0; for (int i = 0; i < n; ++i) if (!black(lo + i)) ++nw;
-        const float ww = w / (float)nw;
-        int wi = 0;
-        for (int i = 0; i < n; ++i)
+        for (int k = lo; k < lo + n; ++k)
         {
-            const int k = lo + i;
-            if (black(k)) continue;
-            const float kx = x + wi * ww;
-            if (lit(k)) fill(kx, y, ww, h, ink);
-            beginPath(); rect(kx, y, ww, h); strokeColor(ink); strokeWidth(1.f); stroke();
-            ++wi;
+            if (isSharp(k)) continue;
+            const auto e = natural(k);
+            if (keyHeld(div, k)) { fillColor(accent); NanoVG::fill(); }
+            strokeColor(ink); strokeWidth(kLine); stroke();
+            beginPath(); moveTo(X(e.first + 1.5f), Y(L - 6)); lineTo(X(e.second - 1.5f), Y(L - 6)); strokeColor(ink2); strokeWidth(0.5f); stroke();
         }
-        wi = 0;
-        for (int i = 0; i < n; ++i)
+        for (int k = lo; k < lo + n; ++k)
         {
-            const int k = lo + i;
-            if (!black(k)) { ++wi; continue; }
-            const float bx = x + wi * ww - 0.32f * ww, bw = 0.64f * ww;
-            fill(bx, y, bw, h * 0.6f, lit(k) ? ink : lcd);
-            beginPath(); rect(bx, y, bw, h * 0.6f); strokeColor(ink); strokeWidth(1.f); stroke();
+            if (!isSharp(k)) continue;
+            const int pc = k % 12; const float base = (float)((k - lo) / 12) * 164.5f;
+            const float x0 = base + slot[pc][0] + 1.4f, x1 = base + slot[pc][1] - 1.4f;
+            const bool held = keyHeld(div, k);
+            beginPath(); rect(X(x0), Y(0), (x1 - x0) * s, (S - 2) * s);
+            fillColor(held ? accent : (theme == 0 ? ink : ink2)); NanoVG::fill(); strokeColor(ink); strokeWidth(kLine); stroke();
+            if (!held) { beginPath(); moveTo(X(x0 + 2.2f), Y(S - 14)); lineTo(X(x1 - 2.2f), Y(S - 14)); strokeColor(withAlpha(lcd, 0.5f)); strokeWidth(0.5f); stroke(); }
         }
+        return L * s;
+    }
+    // The pedalboard to the same drawing rules at its own scale: naturals 24 mm wide at 60 mm centres, sharps 150 mm
+    // long between them (ASSUMED: a flat board of usual dimensions; Opus 14's is not published). The naturals run
+    // on some 600 mm under the bench: they are broken off at 185 mm with a drafting break line.
+    float pedalKeys(float x, float y, float w, int lo, int n, int div)
+    {
+        int nn = 0; for (int k = lo; k < lo + n; ++k) if (!isSharp(k)) ++nn;
+        const float pitch = w / nn, s = pitch / 60.f, kw = 24.f * s, Sl = 150.f * s, Lb = 185.f * s;
+        int i = 0;
+        for (int k = lo; k < lo + n; ++k)
+        {
+            if (isSharp(k)) continue;
+            const float cx = x + (i + 0.5f) * pitch, x0 = cx - kw / 2, x1 = cx + kw / 2;
+            if (keyHeld(div, k)) fill(x0, y, kw, Lb, accent);
+            beginPath(); moveTo(x0, y + Lb); lineTo(x0, y); lineTo(x1, y); lineTo(x1, y + Lb); strokeColor(ink); strokeWidth(kLine); stroke();
+            ++i;
+        }
+        i = 0;
+        for (int k = lo; k < lo + n; ++k)
+        {
+            if (!isSharp(k)) { ++i; continue; }
+            const float cx = x + i * pitch, x0 = cx - kw / 2; const bool held = keyHeld(div, k);
+            beginPath(); rect(x0, y, kw, Sl); fillColor(held ? accent : (theme == 0 ? ink : ink2)); NanoVG::fill(); strokeColor(ink); strokeWidth(kLine); stroke();
+            if (!held) { beginPath(); moveTo(x0 + 2, y + Sl - 7); lineTo(x0 + kw - 2, y + Sl - 7); strokeColor(withAlpha(lcd, 0.5f)); strokeWidth(0.5f); stroke(); }
+        }
+        beginPath(); moveTo(x, y + Lb);
+        for (float xx = x; xx < x + w; xx += 8.f) { lineTo(std::min(x + w, xx + 4.f), y + Lb + 3.f); lineTo(std::min(x + w, xx + 8.f), y + Lb); }
+        strokeColor(ink2); strokeWidth(kLine); stroke();
+        return Lb + 3.f;
     }
 
     void drawConsole()
     {
         static const int left[2] = { kPedal, kGreat }, right[2] = { kSwell, kPositive };
         drawJamb(20, 332, left);
-        vline(364, 66, kDrawerBottom - 66);
-        vline(916, 66, kDrawerBottom - 66);
+        vline(364, 67, kDrawerBottom - 67);
+        vline(916, 67, kDrawerBottom - 67);
         drawJamb(928, 332, right);
 
         // music desk
         const float x = 380, w = 520;
         float y = 78;
-        textB(x, y + 10, "SOUNDING", 21, ink);
-        text(x + w, y + 10, fmt("%.0f PIPES", pv[kOutPipes]) + fmt(" · DSP %.0f%%", pv[kOutCpu]), 18, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
-        y += 30;
+        textLetterSpacing(0.8f); textB(x, y + 10, "SOUNDING", 18, ink); textLetterSpacing(0.f);
+        cap(x + w, y + 10, fmt("%.0f PIPES", pv[kOutPipes]) + fmt(" · DSP %.0f%%", pv[kOutCpu]), ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+        hline(x, y + 22, w, true);
+        y += 32;
         static const int kb[4] = { kSwell, kPositive, kGreat, kPedal };
         const int chestOut[4] = { kOutChestSw, kOutChestPos, kOutChestGt, kOutChestPd };
+        int held = 0;
         for (int i = 0; i < 4; ++i)
         {
             const int d = kb[i];
-            text(x, y + 8, divisionName(d), 18);
-            text(x + w, y + 8, fmt("CHEST %.0f MM", pv[chestOut[i]]), 18, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
-            keyboard(x, y + 18, w, 40, 36, d == kPedal ? 30 : 61, d);
-            segBar(x, y + 63, w, 5, 24, pv[chestOut[i]] / (kChestNominal[d] * 1.1f));
-            y += 80;
+            cap(x, y + 6, divisionName(d), ink);
+            // the chest's wind: a hairline gauge, its nominal ticked, the pressure now a dot
+            const float gx = x + w - 170, gw = 80, nom = kChestNominal[d], mm = pv[chestOut[i]];
+            beginPath(); moveTo(gx, y + 6.5f); lineTo(gx + gw, y + 6.5f); strokeColor(hair); strokeWidth(1.f); stroke();
+            const float nx = gx + gw * (nom / (nom * 1.1f));
+            beginPath(); moveTo(nx, y + 2); lineTo(nx, y + 11); strokeColor(ink2); strokeWidth(kLine); stroke();
+            beginPath(); circle(gx + gw * std::max(0.f, std::min(1.f, mm / (nom * 1.1f))), y + 6.5f, 2.75f); fillColor(accent); NanoVG::fill();
+            cap(x + w, y + 6, fmt("CHEST %.0f MM", mm), ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+            for (int k = 0; k < 128; ++k) if (keyHeld(d, k)) ++held;
+            const float h = d == kPedal ? pedalKeys(x, y + 16, w, 36, 30, d) : manualKeys(x, y + 16, w, 36, 61, d);
+            y += 16 + h + 9;
         }
-        hline(x, y + 2, w);
-        y += 14;
+        // the last note: key, where it came from, its foot pressure and its pitch
+        {
+            const float* n = &pv[kOutNote0];
+            std::string last;
+            if (n[0] >= 0)
+            {
+                const int k = (int)std::lround(n[0]), src = (int)std::lround(n[1]);
+                const int dd = (src % 1000) / 100, rest = src % 100, zone = rest >= 16 ? 1 : 0, ch = rest - zone * 16;
+                const KeyPitch nk = tuning.keyPitch(k, (int)(zone ? pv[kParamMapHi] : pv[kParamMapLo]), on(kParamEnharmonic));
+                const std::string from = src >= 1000 ? std::string("CPL ") + divisionShort(dd) : std::string(zone ? "HI" : "LO") + fmt(" CH %.0f", ch);
+                last = std::string("LAST ") + nk.name + std::to_string(k / 12 - 1) + " · " + from + fmt(" · %.0f MM", n[2]) + fmt(" · %+.0f C", n[3]) + (n[2] > 100 ? " · OVERBLOWN" : "");
+            }
+            cap(x, y + 4, held ? fmt(held == 1 ? "%.0f KEY HELD" : "%.0f KEYS HELD", held) : std::string("NO KEYS HELD"));
+            cap(x + w, y + 4, last, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+        }
+        y += 18;
+        hline(x, y, w, true);
+        y += 10;
         // tremulant, swell box, wind
         const float cw = w / 3.f;
         {
             const bool tOn = on(kNumStops - 1);
-            text(x, y + 8, std::string("TREMULANT · ") + divisionShort((int)pv[kParamTremTarget]), 18, ink2);
-            text(x, y + 36, tOn ? std::string(kTremKindLabels[(int)pv[kParamTremKind]]) + fmt(" %.1f HZ", pv[kParamTremSpeed]) : std::string("OFF"), 28);
+            cap(x, y + 8, std::string("TREMULANT · ") + divisionShort((int)pv[kParamTremTarget]));
+            text(x, y + 30, tOn ? std::string(kTremKindLabels[(int)pv[kParamTremKind]]) + fmt(" %.1f HZ", pv[kParamTremSpeed]) : std::string("OFF"), 24, tOn ? accent : ink);
             // its beat drawn as a wave, its height the depth
             beginPath();
-            const float amp = tOn ? 4.f + 40.f * pv[kParamTremDepth] : 0.f;
-            for (int j = 0; j <= 60; ++j) { const float xx = x + j * (cw - 16) / 60.f, yy = y + 64 - amp / 2.f * std::sin(j / 60.f * 6.f * (float)M_PI); if (j) lineTo(xx, yy); else moveTo(xx, yy); }
-            strokeColor(ink); strokeWidth(1.5f); stroke();
-            addHit(x, y, cw - 8, 80, [this] { toggle(kNumStops - 1); });
+            const float amp = tOn ? 3.f + 24.f * pv[kParamTremDepth] : 0.f;
+            for (int j = 0; j <= 60; ++j) { const float xx = x + j * (cw - 20) / 60.f, yy = y + 52 - amp / 2.f * std::sin(j / 60.f * 6.f * (float)M_PI); if (j) lineTo(xx, yy); else moveTo(xx, yy); }
+            strokeColor(tOn ? accent : ink); strokeWidth(tOn ? 1.25f : kLine); stroke();
+            addHit(x, y, cw - 8, 64, [this] { toggle(kNumStops - 1); });
         }
         {
             const float sx = x + cw;
-            text(sx, y + 8, "SWELL BOX · III", 18, ink2);
-            text(sx, y + 36, fmt("%.0f%% OPEN", pv[kParamSwell] * 100), 28);
+            cap(sx, y + 8, "SWELL BOX · III");
+            text(sx, y + 30, fmt("%.0f%% OPEN", pv[kParamSwell] * 100), 24);
+            // the shutters, seen end on: open ones turned, shut ones upright
             const int open = (int)std::round(pv[kParamSwell] * 12);
-            const float sw = (cw - 16) / 12.f;
-            for (int j = 0; j < 12; ++j) { if (j >= open) fill(sx + j * sw, y + 54, sw - 2, 20, ink); beginPath(); rect(sx + j * sw, y + 54, sw - 2, 20); strokeColor(ink); strokeWidth(1.f); stroke(); }
-            addDrag(sx, y, cw - 8, 80, kParamSwell);
+            const float sw = (cw - 20) / 12.f;
+            beginPath();
+            for (int j = 0; j < 12; ++j)
+            {
+                const float cxs = sx + j * sw + sw / 2;
+                if (j < open) { moveTo(cxs - 3, y + 45); lineTo(cxs + 3, y + 59); }
+                else { moveTo(cxs, y + 45); lineTo(cxs, y + 59); }
+            }
+            strokeColor(ink); strokeWidth(1.f); stroke();
+            addDrag(sx, y, cw - 8, 64, kParamSwell);
         }
         {
             const float wx = x + 2 * cw;
-            text(wx, y + 8, "WIND", 18, ink2);
-            text(wx, y + 36, on(kParamBlowerOn) ? "BLOWER ON" : "BLOWER OFF", 28);
-            text(wx, y + 64, fmt("RESERVOIR %.0f MM", pv[kOutReservoir]), 18, ink2);
-            addHit(wx, y, cw, 80, [this] { toggle(kParamBlowerOn); });
+            cap(wx, y + 8, "WIND");
+            text(wx, y + 30, on(kParamBlowerOn) ? "BLOWER ON" : "BLOWER OFF", 24, on(kParamBlowerOn) ? ink : accent);
+            cap(wx, y + 52, fmt("BELLOWS %.0f MM", pv[kOutReservoir]) + fmt(" · LID %.0f%%", 100.f * pv[kOutLid]));
+            addHit(wx, y, cw, 64, [this] { toggle(kParamBlowerOn); });
         }
-        // the notes sounding: key, where it came from, its foot pressure and its pitch
-        {
-            const float ny = 540, nw = w / (float)kNumShownNotes;
-            for (int i = 0; i < kNumShownNotes; ++i)
-            {
-                const float* n = &pv[kOutNote0 + i * 4];
-                const float nx = x + i * nw;
-                if (n[0] < 0) { text(nx, ny, "--", 18, ghost); continue; }
-                const int k = (int)n[0], src = (int)n[1];
-                const int dd = (src % 1000) / 100, rest = src % 100, zone = rest >= 16 ? 1 : 0, ch = rest - zone * 16;
-                const KeyPitch nk = tuning.keyPitch(k, (int)(zone ? pv[kParamMapHi] : pv[kParamMapLo]), on(kParamEnharmonic));
-                const std::string from = src >= 1000 ? std::string("CPL ") + divisionShort(dd) : std::string(zone ? "HI" : "LO") + fmt(" CH%.0f", ch);
-                text(nx, ny - 8, std::string(nk.name) + std::to_string(k / 12 - 1) + " " + from, 17);
-                text(nx, ny + 10, fmt("%.0f MM ", n[2]) + fmt("%+.0f C", n[3]) + (n[2] > 100 ? " OVBL" : ""), 17, ink2);
-            }
-        }
+        y += 72;
         // couplers
-        y = 568;
-        text(x, y, "COUPLERS", 18, ink2);
+        cap(x, y + 15, "COUPLERS");
         int c = 0;
-        const float tw = (w - 5 * 6) / 6.f;
+        const float bx0 = x + 96, tw = (w - 96 - 5 * 6) / 6.f;
         for (int s = 0; s < kNumStops; ++s)
         {
             if (kStops[(size_t)s].type != kStopCoupler) continue;
             std::string l = kStops[(size_t)s].label;
             for (size_t p; (p = l.find(" / ")) != std::string::npos;) l.replace(p, 3, "/");
             for (size_t p; (p = l.find("PEDAL")) != std::string::npos;) l.replace(p, 5, "P");
-            const float bx = x + c * (tw + 6);
+            const float bx = bx0 + c * (tw + 6);
             const bool isOn = on(s);
-            beginPath(); roundedRect(bx, y + 14, tw, 42, 8);
-            if (isOn) { fillColor(ink); NanoVG::fill(); }
-            strokeColor(ink); strokeWidth(1.5f); stroke();
-            text(bx + tw / 2, y + 36, l, 21, isOn ? lcd : ink, ALIGN_CENTER | ALIGN_MIDDLE);
-            addHit(bx, y + 14, tw, 42, [this, s] { toggle(s); });
+            beginPath(); roundedRect(bx + 0.5f, y + 0.5f, tw - 1, 29, 14.5f);
+            if (isOn) { fillColor(accent); NanoVG::fill(); }
+            strokeColor(isOn ? accent : hair); strokeWidth(1.f); stroke();
+            textLetterSpacing(0.6f); text(bx + tw / 2, y + 16, l, 18, isOn ? accentOn : ink, ALIGN_CENTER | ALIGN_MIDDLE); textLetterSpacing(0.f);
+            addHit(bx, y, tw, 30, [this, s] { toggle(s); });
             ++c;
         }
+        y += 40;
         // combination pistons: 1 - 7, SET (then a piston stores), GC (general cancel), + (presets)
-        y = 648;
-        text(x, y, setMode ? "COMBINATIONS · PRESS A PISTON TO STORE" : "COMBINATIONS", 18, setMode ? ink : ink2);
-        const float pw = (w - 9 * 6) / 10.f;
+        cap(x, y + 15, setMode ? "STORE IN" : "PISTONS", setMode ? accent : ink2);
+        const float pw = (w - 96 - 9 * 5) / 10.f;
         for (int i = 0; i < 10; ++i)
         {
-            const float bx = x + i * (pw + 6), cx = bx + pw / 2, cy = y + 40;
+            const float bx = bx0 + i * (pw + 5);
             std::string l = i < 7 ? fmt("%.0f", i + 1) : i == 7 ? "SET" : i == 8 ? "GC" : "+";
             const bool lit = i < 7 ? (i == lastPiston) : i == 7 ? setMode : false;
-            beginPath(); ellipse(cx, cy, pw / 2, 22);
-            if (lit) { fillColor(ink); NanoVG::fill(); }
-            strokeColor(ink); strokeWidth(1.5f); stroke();
-            text(cx, cy + 1, l, 21, lit ? lcd : ink, ALIGN_CENTER | ALIGN_MIDDLE);
-            addHit(bx, cy - 22, pw, 44, [this, i] {
+            beginPath(); roundedRect(bx + 0.5f, y + 0.5f, pw - 1, 29, 14.5f);
+            if (lit) { fillColor(accent); NanoVG::fill(); }
+            strokeColor(lit ? accent : hair); strokeWidth(1.f); stroke();
+            textLetterSpacing(0.5f); text(bx + pw / 2, y + 16, l, 17, lit ? accentOn : ink, ALIGN_CENTER | ALIGN_MIDDLE); textLetterSpacing(0.f);
+            addHit(bx, y, pw, 30, [this, i] {
                 if (i < 7) { if (setMode) { storePiston(i); setMode = false; toast = fmt("COMBINATION %.0f STORED", i + 1); } else recallPiston(i); lastPiston = i; }
                 else if (i == 7) setMode = !setMode;
                 else if (i == 8) { for (int s = 0; s < kNumStops; ++s) if (on(s)) toggle(s); lastPiston = -1; toast = "GENERAL CANCEL"; }
@@ -690,11 +789,11 @@ private:
             });
         }
         // a key that cannot sound says why
-        const int sk = (int)pv[kOutSilentKey];
+        const int sk = (int)std::lround(pv[kOutSilentKey]);
         if (sk >= 1000)
         {
             const int key = sk % 1000;
-            text(x, kDrawerBottom - 12, std::string("KEY ") + noteName12(key) + (sk >= 2000 ? ": NO STOP DRAWN ON ITS DIVISION" : ": OUTSIDE THE COMPASS"), 18, ink);
+            cap(x, kDrawerBottom - 9, std::string("KEY ") + noteName12(key) + (sk >= 2000 ? ": NO STOP DRAWN ON ITS DIVISION" : ": OUTSIDE THE COMPASS"), accent);
         }
     }
 
@@ -735,10 +834,10 @@ private:
             if (kRanks[r].division != kRanks[selRank].division) continue;
             const bool sel = r == selRank;
             int nEd = 0; for (const auto& e : pipeEdits) if (e.first / 128 == r) ++nEd;
-            if (sel) fill(20, y, 220, 21, ink);
+            if (sel) fill(20, y, 220, 21, accent);
             std::string nm = kRanks[r].name; if (nm.size() > 22) nm = nm.substr(0, 22);
-            text(26, y + 11, nm, 19, sel ? lcd : ink);
-            if (nEd) text(234, y + 11, fmt("%.0f*", nEd), 17, sel ? lcd : ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+            text(26, y + 11, nm, 19, sel ? accentOn : ink);
+            if (nEd) text(234, y + 11, fmt("%.0f*", nEd), 17, sel ? accentOn : ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
             addHit(20, y, 220, 21, [this, r] { selRank = r; });
             y += 21;
         }
@@ -883,7 +982,7 @@ private:
         const float cx = x + w * 0.42f, by = y + h - 30;                  // toe at the bottom
         const float bodyW = (float)(D * sc * wx), footH = (float)(foot * sc), bodyH = (float)(L * sc);
         const float mouthY = by - footH;                                  // mouth at the top of the foot
-        strokeColor(ink); strokeWidth(1.5f);
+        strokeColor(ink); strokeWidth(1.f);
         // foot: a cone from the toe up to the body
         beginPath(); moveTo(cx - 3, by); lineTo(cx - bodyW / 2, mouthY); moveTo(cx + 3, by); lineTo(cx + bodyW / 2, mouthY); stroke();
         // body (conical: narrower at the top)
@@ -917,7 +1016,7 @@ private:
         if (Dmax * sc * wx > w * 0.5) sc = w * 0.5 / (Dmax * wx);
         const float cx = x + w * 0.42f, by = y + h - 30;
         const float bh = (float)(bootH * sc), bw = std::max(30.f, (float)(2 * sp.lowerR * sc * wx) + 16);
-        strokeColor(ink); strokeWidth(1.5f);
+        strokeColor(ink); strokeWidth(1.f);
         beginPath(); moveTo(cx - 3, by); lineTo(cx - bw / 2, by - bh * 0.35f); lineTo(cx - bw / 2, by - bh); lineTo(cx + bw / 2, by - bh); lineTo(cx + bw / 2, by - bh * 0.35f); lineTo(cx + 3, by); stroke();
         // shallot and tongue inside the boot
         const float tl = (float)(sp.L * sc);
@@ -925,7 +1024,7 @@ private:
         beginPath(); moveTo(cx + 5, by - bh); lineTo(cx + 5 + 3, by - bh + std::min(bh * 0.9f, tl)); stroke();
         // resonator
         const float lw = (float)(2 * sp.lowerR * sc * wx), uw = (float)(2 * sp.upperR * sc * wx), rh = (float)(L * sc);
-        beginPath(); moveTo(cx - lw / 2, by - bh); lineTo(cx - uw / 2, by - bh - rh); lineTo(cx + uw / 2, by - bh - rh); lineTo(cx + lw / 2, by - bh); strokeColor(ink); strokeWidth(1.5f); stroke();
+        beginPath(); moveTo(cx - lw / 2, by - bh); lineTo(cx - uw / 2, by - bh - rh); lineTo(cx + uw / 2, by - bh - rh); lineTo(cx + lw / 2, by - bh); strokeColor(ink); strokeWidth(1.f); stroke();
         const float rx = cx + std::max(lw, uw) / 2 + 18;
         beginPath(); moveTo(rx, by - bh); lineTo(rx, by - bh - rh); strokeColor(ink2); strokeWidth(1.f); stroke();
         text(rx + 6, by - bh - rh / 2, fmt(L >= 1 ? "%.3f M" : "%.0f MM", L >= 1 ? L : L * 1000), 17, ink2);
@@ -963,9 +1062,9 @@ private:
             if (recent & (1 << 16))
             {
                 // a fact, shown as it is: several notes held at once on the same channel
-                fill(x, y, w, 44, ink);
-                text(x + 8, y + 12, "SEVERAL NOTES SHARE A CHANNEL:", 19, lcd);
-                text(x + 8, y + 32, "IS MPE ON FOR PIPE IN THE DAW?", 19, lcd);
+                beginPath(); roundedRect(x + 0.5f, y + 0.5f, w - 1, 43, 3); strokeColor(accent); strokeWidth(1.f); stroke();
+                text(x + 8, y + 12, "SEVERAL NOTES SHARE A CHANNEL:", 19, accent);
+                text(x + 8, y + 32, "IS MPE ON FOR PIPE IN THE DAW?", 19, accent);
                 y += 50;
             }
         }
@@ -1036,9 +1135,9 @@ private:
             ModRow& r = matrix.rows[i];
             const bool sel = i == selRow;
             const float rh = 29;
-            if (sel) fill(x, y, w, rh, ink);
+            if (sel) fill(x, y, w, rh, accent);
             else hline(x, y + rh, w, true);
-            const Color c = sel ? lcd : (r.on ? ink : ink2);
+            const Color c = sel ? accentOn : (r.on ? ink : ink2);
             text(cN + 4, y + rh / 2, fmt("%.0f", i + 1), 21, c);
             addHit(cN, y, 28, rh, [this, i] { selRow = i; });
             text(cOn, y + rh / 2, r.on ? "[X]" : "[ ]", 21, c);
@@ -1056,10 +1155,12 @@ private:
             addHit(cCurve, y, 50, rh, [this, i] { selRow = i; matrix.rows[i].curve = (matrix.rows[i].curve + 1) % kNumCurves; commitMatrix(); });
             // amount: bipolar bar
             const float bx = cAmt, bw = 70, mid = bx + bw / 2;
-            fill(bx, y + rh / 2 - 1, bw, 2, sel ? lcd : ghost);
+            // amount: a hairline track, the amount as a line from the centre ending in a dot
+            beginPath(); moveTo(bx, y + rh / 2); lineTo(bx + bw, y + rh / 2); strokeColor(sel ? withAlpha(accentOn, 0.5f) : hair); strokeWidth(1.f); stroke();
             const float ax = mid + r.amount * bw / 2;
-            fill(std::min(mid, ax), y + 8, std::fabs(ax - mid), rh - 16, c);
-            fill(mid - 1, y + 5, 2, rh - 10, c);
+            beginPath(); moveTo(mid, y + 7); lineTo(mid, y + rh - 7); strokeColor(c); strokeWidth(kLine); stroke();
+            beginPath(); moveTo(mid, y + rh / 2); lineTo(ax, y + rh / 2); strokeColor(sel ? accentOn : (r.on ? accent : ink2)); strokeWidth(1.75f); stroke();
+            beginPath(); circle(ax, y + rh / 2, 2.75f); fillColor(sel ? accentOn : (r.on ? accent : ink2)); NanoVG::fill();
             text(bx + bw + 8, y + rh / 2, fmt("%+.2f", r.amount), 20, c);
             hits.push_back({ bx - 4, y, 130, rh, [this, i] { selRow = i; dragBase = matrix.rows[i].amount; }, -1,
                              [this, i](float dy) { matrix.rows[i].amount = std::max(-1.f, std::min(1.f, std::round((dragBase + dy / 150.f) * 100.f) / 100.f)); commitMatrix(); } });
@@ -1202,13 +1303,13 @@ private:
         titleBar(20, top, 890, "WIND SYSTEM", fmt("FLEX %.0f · ", pv[kParamStability] * 100) + fmt("%.0f PIPES SPEAKING", pv[kOutPipes]));
         // diagram
         const float ox = 30, oy = top + 40;
-        strokeColor(ink); strokeWidth(1.5f);
-        auto box = [&](float x, float y, float w, float h) { beginPath(); rect(x, y, w, h); strokeColor(ink); strokeWidth(1.5f); stroke(); };
-        auto line = [&](float x1, float y1, float x2, float y2) { beginPath(); moveTo(x1, y1); lineTo(x2, y2); strokeColor(ink); strokeWidth(1.5f); stroke(); };
+        strokeColor(ink); strokeWidth(1.f);
+        auto box = [&](float x, float y, float w, float h) { beginPath(); rect(x + 0.5f, y + 0.5f, w - 1, h - 1); strokeColor(ink); strokeWidth(kLine); stroke(); };
+        auto line = [&](float x1, float y1, float x2, float y2) { beginPath(); moveTo(x1, y1); lineTo(x2, y2); strokeColor(ink); strokeWidth(kLine); stroke(); };
         // the room's air: the blower draws it in, every pipe speaks with it (Air.hpp)
         {
             box(ox, oy - 8, 120, 112);
-            text(ox + 60, oy + 6, "ROOM AIR", 18, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+            cap(ox + 60, oy + 6, "ROOM AIR", ink, ALIGN_CENTER | ALIGN_MIDDLE, 15.f);
             const int ids[3] = { kParamPipeTemp, kParamHumidity, kParamAirPressure };
             const float steps[3] = { 1.f, 5.f, 0.5f };
             const char* const fm[3] = { "%.0f C", "%.0f %%", "%.1f KPA" };
@@ -1223,89 +1324,126 @@ private:
             line(ox + 60, oy + 104, ox + 60, oy + 120);
         }
         box(ox, oy + 120, 120, 80);
-        beginPath(); circle(ox + 60, oy + 155, 22); stroke();
+        beginPath(); circle(ox + 60, oy + 155, 22); strokeColor(ink); strokeWidth(kLine); stroke();
         // the fan: spokes turn with its speed
         {
             const float sp = pv[kOutFan];
+            beginPath();
             for (int i = 0; i < 4; ++i)
             {
                 const float a = (float)i * (float)M_PI / 2.f + (float)fanAngle;
-                beginPath(); moveTo(ox + 60, oy + 155); lineTo(ox + 60 + std::cos(a) * 18, oy + 155 + std::sin(a) * 18); strokeColor(ink); strokeWidth(1.5f); stroke();
+                moveTo(ox + 60, oy + 155); lineTo(ox + 60 + std::cos(a) * 18, oy + 155 + std::sin(a) * 18);
             }
+            strokeColor(sp > 0.01f ? accent : ink); strokeWidth(1.f); stroke();
             fanAngle += 0.35 * sp;
-            text(ox + 60, oy + 215, on(kParamBlowerOn) ? (sp > 0.99f ? std::string("BLOWER") : fmt("RUN-UP %.0f%%", sp * 100))
-                                                       : (sp > 0.01f ? fmt("COASTING %.0f%%", sp * 100) : std::string("BLOWER OFF")), 21, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+            cap(ox + 60, oy + 215, on(kParamBlowerOn) ? (sp > 0.99f ? std::string("BLOWER") : fmt("RUN-UP %.0f%%", sp * 100))
+                                                      : (sp > 0.01f ? fmt("COASTING %.0f%%", sp * 100) : std::string("BLOWER OFF")), ink, ALIGN_CENTER | ALIGN_MIDDLE, 15.f);
         }
-        line(ox + 120, oy + 160, ox + 170, oy + 160);
-        box(ox + 170, oy + 115, 190, 90);
-        beginPath(); moveTo(ox + 170, oy + 115);
-        for (int i = 1; i <= 12; ++i) lineTo(ox + 170 + i * 190.f / 12, oy + (i % 2 ? 100.f : 115.f));
-        stroke();
-        if ((int)pv[kParamResLoad] == kLoadWeights) { fill(ox + 215, oy + 75, 40, 22, ink); fill(ox + 275, oy + 75, 40, 22, ink); }
-        else for (int sx : { 225, 295 })      // springs pulling the lid down
+        line(ox + 120, oy + 160, ox + 160, oy + 160);
+        // Opus 14's four wedge bellows, stacked in their frame: each a bottom board, a lid hinged at the left and
+        // opened by the wind, its leather folds at the right; the lid carries weights (or, if chosen, springs)
         {
-            beginPath(); moveTo(ox + sx, oy + 60);
-            for (int i = 1; i <= 8; ++i) lineTo(ox + sx + (i % 2 ? 8.f : -8.f), oy + 60 + i * 5.f);
-            strokeColor(ink); strokeWidth(2); stroke();
-        }
-        text(ox + 265, oy + 132, "MAIN RESERVOIR", 21, ink, ALIGN_CENTER | ALIGN_MIDDLE);
-        text(ox + 265, oy + 162, fmt("%.0f MM", pv[kOutReservoir]), 30, ink, ALIGN_CENTER | ALIGN_MIDDLE);
-        // lid height: how much wind is stored
-        segBar(ox + 182, oy + 186, 166, 12, 12, pv[kOutLid] / WindSystem::kWorkHeight);
-        {
+            const float bx = ox + 160, bw = 200, lid = std::max(0.f, std::min(1.f, pv[kOutLid]));
+            cap(bx + bw / 2, oy + 8, "FOUR WEDGE BELLOWS", ink, ALIGN_CENTER | ALIGN_MIDDLE, 15.f);
+            line(bx - 10, oy + 22, bx - 10, oy + 240); line(bx + bw + 10, oy + 22, bx + bw + 10, oy + 240);
+            for (int b = 0; b < 4; ++b)
+            {
+                const float yb = oy + 70 + b * 56, rise = 6.f + 34.f * lid, x0 = bx + 6, x1 = bx + bw - 14;
+                beginPath(); moveTo(x0 - 4, yb); lineTo(x1 + 8, yb); strokeColor(ink); strokeWidth(1.f); stroke();
+                beginPath(); moveTo(x0, yb); lineTo(x1, yb - rise); strokeColor(ink); strokeWidth(1.f); stroke();
+                beginPath();   // the folds
+                const int folds = 4; moveTo(x1, yb - rise);
+                for (int f = 1; f <= folds * 2; ++f) lineTo(x1 + (f % 2 ? 7.f : 0.f), yb - rise + rise * f / (folds * 2.f));
+                strokeColor(ink2); strokeWidth(kLine); stroke();
+                if ((int)pv[kParamResLoad] == kLoadWeights)
+                    for (int wgt = 0; wgt < 2; ++wgt)
+                    {
+                        const float wx = x0 + 70 + wgt * 60, wy = yb - rise * (wx - x0) / (x1 - x0);
+                        beginPath(); rect(wx - 9, wy - 9, 18, 8); fillColor(ink2); NanoVG::fill();
+                    }
+                else
+                    for (int sx : { 80, 140 })   // springs pulling the lid down
+                    {
+                        const float wx = x0 + sx, wy = yb - rise * (wx - x0) / (x1 - x0);
+                        beginPath(); moveTo(wx, wy);
+                        for (int i = 1; i <= 6; ++i) lineTo(wx + (i % 2 ? 5.f : -5.f), wy + (yb - wy) * i / 6.f);
+                        strokeColor(ink2); strokeWidth(kLine); stroke();
+                    }
+            }
+            text(bx + 10, oy + 258, fmt("%.0f MM", pv[kOutReservoir]), 22, ink, ALIGN_LEFT | ALIGN_MIDDLE);
+            segBar(bx + 80, oy + 254, bw - 90, 8, 12, lid);
             const float left = pv[kOutWindLeft];
-            std::string s = "WIND STORED";
-            if (left >= 0.f) s = left >= 120.f ? fmt("LASTS ABOUT %.0f MIN", left / 60.f) : fmt("LASTS ABOUT %.0f S", left);
-            text(ox + 265, oy + 228, s, 20, ink, ALIGN_CENTER | ALIGN_MIDDLE);
+            std::string st = "WIND STORED";
+            if (left >= 0.f) st = left >= 120.f ? fmt("LASTS ABOUT %.0f MIN", left / 60.f) : fmt("LASTS ABOUT %.0f S", left);
+            cap(bx + bw / 2, oy + 280, st, ink2, ALIGN_CENTER | ALIGN_MIDDLE);
         }
-        line(ox + 360, oy + 160, ox + 400, oy + 160);
-        line(ox + 400, oy + 55, ox + 400, oy + 265);
+        // the collecting trunk, then a wind line of its own to each division's chest: three tapering sections
+        line(ox + 370, oy + 140, ox + 400, oy + 140);
+        line(ox + 400, oy + 38, ox + 400, oy + 272);
         static const int divs[4] = { kGreat, kPositive, kSwell, kPedal };
+        static const float lineM[4] = { 12.f, 15.f, 10.f, 12.f };   // WindSystem::kLineLen, in this order
         const int chestOut[4] = { kOutChestGt, kOutChestPos, kOutChestSw, kOutChestPd };
+        const bool regs = pv[kParamStability] < 0.999f;   // below full flexibility: a modern regulator at each chest
         for (int i = 0; i < 4; ++i)
         {
-            const float cy = oy + 18 + i * 78;
-            line(ox + 400, cy + 20, ox + 440, cy + 20);
-            box(ox + 440, cy, 100, 40);
+            const float cy = oy + 18 + i * 78 + 20;
+            const float l0 = ox + 400, l1 = ox + (regs ? 520 : 580);
+            for (int sct = 0; sct < 3; ++sct)
+            {
+                const float a = l0 + (l1 - l0) * sct / 3.f, b = l0 + (l1 - l0) * (sct + 1) / 3.f, hh = 5.f - 1.2f * sct;
+                beginPath(); moveTo(a, cy - hh); lineTo(b, cy - hh); moveTo(a, cy + hh); lineTo(b, cy + hh); moveTo(b, cy - hh); lineTo(b, cy + hh);
+                strokeColor(ink); strokeWidth(kLine); stroke();
+            }
             const bool trem = on(kNumStops - 1) && (int)pv[kParamTremTarget] == divs[i];
-            text(ox + 490, cy + 21, trem ? "REG+TREM" : "REG", 21, ink, ALIGN_CENTER | ALIGN_MIDDLE);
-            line(ox + 540, cy + 20, ox + 580, cy + 20);
-            box(ox + 580, cy - 6, 270, 58);
-            text(ox + 592, cy + 12, std::string(divisionName(divs[i])), 20);
-            text(ox + 838, cy + 12, fmt("%.0f MM", pv[chestOut[i]]), 20, ink, ALIGN_RIGHT | ALIGN_MIDDLE);
-            segBar(ox + 592, cy + 28, 246, 12, 16, pv[chestOut[i]] / (kChestNominal[divs[i]] * 1.1f));
+            cap((l0 + l1) / 2, cy - 14, fmt("%.0f M", lineM[i]) + (trem ? " · TREM" : ""), trem ? accent : ink2, ALIGN_CENTER | ALIGN_MIDDLE, 12.5f);
+            if (regs)
+            {
+                frame(ox + 520, cy - 16, 52, 32);
+                cap(ox + 546, cy, "REG", ink2, ALIGN_CENTER | ALIGN_MIDDLE, 12.5f);
+                line(ox + 572, cy, ox + 580, cy);
+            }
+            frame(ox + 580, cy - 26, 270, 58);
+            cap(ox + 592, cy - 8, divisionName(divs[i]), ink);
+            text(ox + 838, cy - 8, fmt("%.0f MM", pv[chestOut[i]]), 19, ink, ALIGN_RIGHT | ALIGN_MIDDLE);
+            segBar(ox + 592, cy + 12, 246, 8, 16, pv[chestOut[i]] / (kChestNominal[divs[i]] * 1.1f));
         }
+        if (regs) cap(ox + 546, oy + 330 - 22, "REGULATORS: A DEPARTURE", ink2, ALIGN_CENTER | ALIGN_MIDDLE, 12.f);
         // sag graph
         const float gy = oy + 330, gh = 100, gx = 30, gw = 870;
         hline(20, gy - 14, 890, true);
         text(gx, gy + 4, "I HAUPTWERK CHEST PRESSURE", 21);
-        button(gx + 250, gy - 8, 80, 26, "4 S", !histLong, [this] { histLong = false; }, 19);
-        button(gx + 336, gy - 8, 80, 26, "2 MIN", histLong, [this] { histLong = true; }, 19);
+        button(gx + 250, gy - 8, 80, 26, "4 S", !histLong, [this] { histLong = false; }, 17);
+        button(gx + 336, gy - 8, 80, 26, "2 MIN", histLong, [this] { histLong = true; }, 17);
         const float* hist = histLong ? windHistLong : windHist;
         const int pos = histLong ? windPosLong : windPos;
         float mn = 1e9f, mx = -1e9f;
         for (int i = 0; i < kHist; ++i) { mn = std::min(mn, hist[i]); mx = std::max(mx, hist[i]); }
-        text(gx + gw, gy + 4, fmt("NOMINAL 78 · MIN %.0f", mn) + fmt(" · MAX %.0f", mx), 20, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+        cap(gx + gw, gy + 4, fmt("NOMINAL 79 · MIN %.0f", mn) + fmt(" · MAX %.0f", mx), ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
         const float base = gy + 24 + gh;
-        vline(gx, gy + 24, gh); hline(gx, base, gw);
-        const float bw = gw / kHist;
+        vline(gx, gy + 24, gh); hline(gx, base, gw, true);
         // short view: the top of the range, where sag and bounce show; long view: all the way to empty
         const float lo = histLong ? 0.f : 50.f, span = histLong ? 90.f : 40.f;
-        for (int i = 0; i < kHist; ++i)
         {
-            const float v = hist[(pos + i) % kHist];
-            const float h = std::max(0.f, std::min(gh, (v - lo) / span * gh));
-            fill(gx + 3 + i * bw, base - h, std::max(1.f, bw - 2), h, ink);
+            const float ny = base - std::max(0.f, std::min(gh, (79.f - lo) / span * gh));
+            beginPath(); moveTo(gx, ny); lineTo(gx + gw, ny); strokeColor(hair); strokeWidth(1.f); stroke();
+            beginPath();
+            for (int i = 0; i < kHist; ++i)
+            {
+                const float v = hist[(pos + i) % kHist];
+                const float xx = gx + 3 + i * (gw - 6) / (kHist - 1), yy = base - std::max(0.f, std::min(gh, (v - lo) / span * gh));
+                if (i) lineTo(xx, yy); else moveTo(xx, yy);
+            }
+            strokeColor(accent); strokeWidth(1.5f); lineJoin(ROUND); stroke();
         }
-        text(gx, base + 18, histLong ? "-2 MIN" : "-4.0 S", 20, ink2); text(gx + gw, base + 18, "NOW", 20, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
+        cap(gx, base + 18, histLong ? "-2 MIN" : "-4.0 S"); cap(gx + gw, base + 18, "NOW", ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
 
         // reservoir and blower settings
         const float ry = base + 40;
-        titleBar(20, ry, 890, "RESERVOIR AND BLOWER", "WHAT HAPPENS WHEN THE BLOWER STOPS");
-        text(30, ry + 44, "LID LOADED BY", 20, ink2);
+        titleBar(20, ry, 890, "BELLOWS AND BLOWER", "WHAT HAPPENS WHEN THE BLOWER STOPS");
+        cap(30, ry + 44, "LIDS LOADED BY");
         button(30, ry + 58, 150, 40, "WEIGHTS", (int)pv[kParamResLoad] == kLoadWeights, [this] { setParam(kParamResLoad, (float)kLoadWeights); }, 20);
         button(190, ry + 58, 150, 40, "SPRINGS", (int)pv[kParamResLoad] == kLoadSprings, [this] { setParam(kParamResLoad, (float)kLoadSprings); }, 20);
-        text(30, ry + 116, (int)pv[kParamResLoad] == kLoadWeights ? "STEADY, THEN FAILS SUDDENLY" : "SINKS AS THE LID COMES DOWN", 19, ink2);
+        cap(30, ry + 116, (int)pv[kParamResLoad] == kLoadWeights ? "STEADY, THEN FAILS SUDDENLY" : "SINKS AS THE LID COMES DOWN");
         knob(450, ry + 70, kParamResSize, "SIZE (FULL ORGAN)", fmt("%.0f S", pv[kParamResSize]));
         knob(620, ry + 70, kParamSpinDown, "BLOWER COAST-DOWN", fmt("%.0f S", pv[kParamSpinDown]));
         knob(790, ry + 70, kParamWindLeak, "LEAKAGE", fmt("%.1f%%", pv[kParamWindLeak]));
@@ -1333,10 +1471,10 @@ private:
         frame(x, sy, w, 110);
         text(x + 10, sy + 18, fmt("BLOWER CAPACITY %.0f UNITS", kBlowerCapacity), 20);
         text(x + 10, sy + 42, fmt("DEMAND NOW %.0f%%", pv[kOutDemand] * 100), 20);
-        text(x + 10, sy + 66, "UNIT = PRINCIPAL 8' C4 FLOW", 20, ink2);
+        cap(x + 10, sy + 66, "UNIT = PRINCIPAL 8' C4 FLOW");
         const bool over = pv[kOutDemand] > 1.f;
-        fill(x + 8, sy + 80, w - 16, 24, ink);
-        text(x + 16, sy + 92, over ? "OVERLOAD: WIND IS ROBBED" : "SUPPLY OK", 20, lcd);
+        hline(x + 8, sy + 78, w - 16, true);
+        cap(x + 10, sy + 94, over ? "OVERLOAD: WIND IS ROBBED" : "SUPPLY OK", over ? accent : ink);
     }
 
     // ============================================================= voicing
@@ -1356,9 +1494,9 @@ private:
         {
             if (kRanks[r].division != kRanks[selRank].division) continue;
             const bool sel = r == selRank;
-            if (sel) fill(20, y, 220, 21, ink);
+            if (sel) fill(20, y, 220, 21, accent);
             std::string nm = kRanks[r].name; if (nm.size() > 24) nm = nm.substr(0, 24);
-            text(26, y + 11, nm, 19, sel ? lcd : ink);
+            text(26, y + 11, nm, 19, sel ? accentOn : ink);
             addHit(20, y, 220, 21, [this, r] { selRank = r; });
             y += 21;
         }
@@ -1383,7 +1521,9 @@ private:
             const float db = voicing->rank[selRank].key[kVRegulation][k];
             const float h = std::max(2.f, std::min(gh - 4, (db + 24.f) / 30.f * gh));
             const float bx = x + 4 + (k - lo) * bw;
-            fill(bx, gy + gh - h, std::max(1.f, bw - 2), h, k == selKey ? ink : ink2);
+            const float sx = bx + std::max(1.f, bw - 2) / 2;
+            beginPath(); moveTo(sx, gy + gh); lineTo(sx, gy + gh - h); strokeColor(k == selKey ? accent : ink2); strokeWidth(k == selKey ? 1.5f : kLine); stroke();
+            beginPath(); circle(sx, gy + gh - h, k == selKey ? 3.f : 1.75f); fillColor(k == selKey ? accent : ink2); NanoVG::fill();
             addHit(bx, gy, bw, gh, [this, k] { selKey = k; });
         }
         for (int k = lo; k <= hi; k += 12) text(x + 4 + (k - lo) * bw, gy + gh + 14, noteName12(k), 19, ink2);
@@ -1416,7 +1556,7 @@ private:
             strokeColor(ink); strokeWidth(pass == 0 ? 1.f : 1.5f); stroke();
         }
         const double dsel = dia(selKey, voicing->rank[selRank].scaleHT, voicing->rank[selRank].halving);
-        fill(px + 4 + (selKey - lo) * bw + bw / 2 - 6, yOf(dsel) - 6, 12, 12, ink);
+        beginPath(); circle(px + 4 + (selKey - lo) * bw + bw / 2, yOf(dsel), 5); fillColor(accent); NanoVG::fill();
         text(px + 10 + (selKey - lo) * bw + bw / 2, yOf(dsel) - 14, fmt("%.0f MM", dsel), 20);
         text(px + 8, py + 12, fmt("%.0f MM", dmax), 19, ink2);
         text(px + w - 4, py + ph - 14, fmt("%.0f MM", dmin), 19, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
@@ -1454,8 +1594,7 @@ private:
         const BuildCheck bc = checkPipe(g);
         y += 4;
         frame(rx, y, rw, 128);
-        fill(rx + 6, y + 6, rw - 12, 22, ink);
-        text(rx + 12, y + 17, "BUILD CHECK", 20, lcd);
+        cap(rx + 10, y + 17, "BUILD CHECK", ink); hline(rx + 6, y + 28, rw - 12, true);
         float cy = y + 40;
         auto chk = [&](const std::string& k, bool ok) { text(rx + 12, cy, k, 20); text(rx + rw - 12, cy, ok ? "OK" : "NO", 20, ink, ALIGN_RIGHT | ALIGN_MIDDLE); cy += 22; };
         chk(reed ? "TONGUE + RESONATOR" : fmt("MOUTH %.0f MM <= 2/7 CIRC", g.mouthWidthMM), bc.mouthOk);
@@ -1505,11 +1644,11 @@ private:
             for (int s = groups[g][0]; s < groups[g][1]; ++s)
             {
                 const bool sel = (int)pv[kParamTuning] == s;
-                if (sel) fill(20, y, 230, 28, ink);
+                if (sel) fill(20, y, 230, 28, accent);
                 std::string label = kTuningLabels[s];
                 if (s == kTunCustomEdo) label = fmt("CUSTOM %.0f-EDO", pv[kParamEdoN]);
                 if (s == kTunScala) label = st[kStateScalaName].empty() ? "NO FILE LOADED" : st[kStateScalaName].substr(0, 20);
-                text(26, y + 14, label, 21, sel ? lcd : ink);
+                text(26, y + 14, label, 21, sel ? accentOn : ink);
                 addHit(20, y, 230, 28, [this, s] { setParam(kParamTuning, (float)s); });
                 y += 29;
             }
@@ -1556,7 +1695,7 @@ private:
         hline(rx0, ryl, rw);
         beginPath();
         for (int i = 0; i <= 12; ++i) { const float xx = rx0 + rw * i / 12.f; moveTo(xx, ryl - 30); lineTo(xx, ryl); }
-        strokeColor(ink); strokeWidth(1.5f); stroke();
+        strokeColor(ink); strokeWidth(1.f); stroke();
         beginPath();
         int nsteps = 0;
         if (tuning.isEdo()) { nsteps = tuning.edoN(); for (int i = 0; i <= nsteps; ++i) { const float xx = rx0 + rw * i / (float)nsteps; moveTo(xx, ryl); lineTo(xx, ryl + 28); } }
@@ -1567,7 +1706,7 @@ private:
             for (double c : tuning.scl.cents) { const float xx = rx0 + rw * (float)(c / per); moveTo(xx, ryl); lineTo(xx, ryl + 28); }
         }
         else for (int k = 60; k <= 72; ++k) { const double c = 1200.0 * std::log2(tuning.keyPitch(k, kMapSubset, false).hz / c4.hz); const float xx = rx0 + rw * (float)(c / 1200.0); moveTo(xx, ryl); lineTo(xx, ryl + 28); }
-        strokeWidth(2); stroke();
+        strokeColor(accent); strokeWidth(1.25f); stroke();
         ry = ryl + 48;
         // key mapping
         hline(x, ry, w, true);
@@ -1636,8 +1775,8 @@ private:
             if (k < 0 || k > 127) { ty += 25; continue; }
             const KeyPitch q = tuning.keyPitch(k, (int)pv[kParamMapLo], on(kParamEnharmonic));
             const bool sel = k == selKey;
-            if (sel) fill(px, ty, pw, 24, ink);
-            const Color c = sel ? lcd : ink;
+            if (sel) fill(px, ty, pw, 24, accent);
+            const Color c = sel ? accentOn : ink;
             const float off = voicing->pipeTune[selRank][q.pipeIndex];
             text(px + 4, ty + 12, std::to_string(k), 20, c);
             text(px + 70, ty + 12, q.name, 20, c);
@@ -1663,8 +1802,7 @@ private:
         const double flo = 440.0 * std::pow(2.0, (kManualLow - 69) / 12.0), fhi = 440.0 * std::pow(2.0, (kManualHigh - 69) / 12.0);
         const int pipes = tuning.pipesInRange(flo, fhi);
         frame(px, ty, pw, 92);
-        fill(px + 6, ty + 6, pw - 12, 22, ink);
-        text(px + 12, ty + 17, "BUILD CHECK", 20, lcd);
+        cap(px + 10, ty + 17, "BUILD CHECK", ink); hline(px + 6, ty + 28, pw - 12, true);
         text(px + 12, ty + 42, fmt("PIPES / MANUAL RANK  %.0f", pipes) + (pipes > 58 ? fmt(" (12-TET 58)", 0) : std::string()), 20);
         text(px + 12, ty + 66, pipes > 58 ? fmt("CHEST LENGTH +%.0f%%", (pipes / 58.0 - 1) * 100) : std::string("STANDARD CHEST"), 20);
         if (tuning.edoN() == 31) text(px + 12, ty + 84, "PRECEDENT: FOKKER ORGAN, 1950", 19, ink2);
@@ -1687,12 +1825,12 @@ private:
         float y = top + 30;
         auto entry = [&](int r, const std::string& sub) {
             const bool sel = room == r;
-            if (sel) fill(20, y, 220, 44, ink);
+            if (sel) fill(20, y, 220, 44, accent);
             frame(20, y, 220, 44);
             std::string l = kRoomLabels[r];
             if (l.rfind("LITE ", 0) == 0) l = l.substr(5);
-            text(28, y + 14, l, 20, sel ? lcd : ink);
-            text(28, y + 33, sub, 18, sel ? lcd : ink2);
+            text(28, y + 14, l, 20, sel ? accentOn : ink);
+            text(28, y + 33, sub, 18, sel ? accentOn : ink2);
             addHit(20, y, 220, 44, [this, r] { setParam(kParamRoom, (float)r); });
             y += 47;
         };
@@ -1735,9 +1873,9 @@ private:
         const irmeta::Position* pos = conv && roomIsMeasured(room) ? positionFor(room, usedPos) : nullptr;
         const float roomLen = !conv ? kRoomShapes[roomLiteIndex(room)].lengthM
                                     : std::max(12.f, 1.5f * maxDistance(room));
-        beginPath(); rect(px, py, pw, ph); strokeColor(ink); strokeWidth(1.5f); stroke();
+        beginPath(); rect(px, py, pw, ph); strokeColor(ink); strokeWidth(1.f); stroke();
         beginPath(); rect(px + 14, py + ph / 2 - 45, 40, 90); stroke();
-        for (int i = 1; i < 6; ++i) { beginPath(); moveTo(px + 14, py + ph / 2 - 45 + i * 15.f); lineTo(px + 54, py + ph / 2 - 45 + i * 15.f); strokeWidth(2); stroke(); }
+        for (int i = 1; i < 6; ++i) { beginPath(); moveTo(px + 14, py + ph / 2 - 45 + i * 15.f); lineTo(px + 54, py + ph / 2 - 45 + i * 15.f); strokeWidth(1.25f); stroke(); }
         text(px + 4, py - 12, conv ? "SOURCE · ORGAN" : "WEST GALLERY · ORGAN CASE", 20);
         text(px + pw, py - 12, conv && roomIsMeasured(room) ? "PLAN NOT TO SCALE" : (conv ? "" : fmt("%.0f", kRoomShapes[roomLiteIndex(room)].lengthM) + fmt(" X %.0f M", kRoomShapes[roomLiteIndex(room)].widthM)), 20, ink2, ALIGN_RIGHT | ALIGN_MIDDLE);
         // measured positions as ghost dots
@@ -1748,13 +1886,13 @@ private:
                 if (q.room != room) continue;
                 const float qx = px + 54 + (pw - 70) * std::min(1.f, q.distance / roomLen);
                 const float qy = py + ph / 2 + (q.index % 2 ? -1.f : 1.f) * (q.index == 0 ? 0.f : 22.f + 10.f * (q.index / 2));
-                beginPath(); circle(qx, qy, 6); strokeColor(ink2); strokeWidth(2); stroke();
+                beginPath(); circle(qx, qy, 6); strokeColor(ink2); strokeWidth(1.25f); stroke();
             }
         const float listenD = pos ? pos->distance : pv[kParamDistance];
         const float lx = px + 54 + (pw - 70) * std::min(1.f, listenD / std::max(10.f, roomLen));
-        fill(lx - 5, py + ph / 2 - 18, 10, 10, ink);
-        fill(lx - 5, py + ph / 2 + 8, 10, 10, ink);
-        beginPath(); moveTo(px + 54, py + ph / 2); lineTo(lx - 6, py + ph / 2 - 13); moveTo(px + 54, py + ph / 2); lineTo(lx - 6, py + ph / 2 + 13); strokeColor(ink); strokeWidth(2); stroke();
+        fill(lx - 4, py + ph / 2 - 17, 8, 8, accent);
+        fill(lx - 4, py + ph / 2 + 9, 8, 8, accent);
+        beginPath(); moveTo(px + 54, py + ph / 2); lineTo(lx - 6, py + ph / 2 - 13); moveTo(px + 54, py + ph / 2); lineTo(lx - 6, py + ph / 2 + 13); strokeColor(ink); strokeWidth(1.25f); stroke();
         text(std::min(lx + 12, px + pw - 200), py + ph / 2 + 34, std::string(kMicLabels[(int)pv[kParamMicType]]) + fmt("  %.1f M", listenD), 21);
         std::string under;
         if (pos) under = std::string("MEASURED AT ") + pos->name + fmt(", %.1f M", pos->distance) + " · DISTANCE PICKS NEAREST";
@@ -1822,8 +1960,7 @@ private:
         text(rx, ky + 314, (int)pv[kParamMicType] == 2 ? "BINAURAL: FIXED HEAD, FOR HEADPHONES" : (int)pv[kParamMicType] == 0 ? "AB: SPACED PAIR, WIDE AND DIFFUSE" : "ORTF: CARDIOIDS AT ±55°", 18, ink2);
         const float oy = ky + 332;
         frame(rx, oy, rw, 120);
-        fill(rx + 6, oy + 6, rw - 12, 22, ink);
-        text(rx + 12, oy + 17, "OUTPUT", 20, lcd);
+        cap(rx + 10, oy + 17, "OUTPUT", ink); hline(rx + 6, oy + 28, rw - 12, true);
         auto dbfs = [](float v) { return v > 1e-6f ? 20.f * std::log10(v) : -120.f; };
         text(rx + 12, oy + 44, "L", 20); segBar(rx + 30, oy + 36, rw - 42, 16, 20, (dbfs(pv[kOutPeakL]) + 60.f) / 60.f);
         text(rx + 12, oy + 66, "R", 20); segBar(rx + 30, oy + 58, rw - 42, 16, 20, (dbfs(pv[kOutPeakR]) + 60.f) / 60.f);
@@ -1832,8 +1969,8 @@ private:
         if (pv[kOutClip] > 1.f || pv[kOutLimitDb] > 0.5f)
         {
             const bool lim = on(kParamLimiter);
-            fill(rx + rw - 140, oy + 40, 132, 32, ink);
-            text(rx + rw - 74, oy + 57, lim ? fmt("LIMIT -%.1f DB", std::max(0.f, pv[kOutLimitDb])) : std::string("CLIP!"), 19, lcd, ALIGN_CENTER | ALIGN_MIDDLE);
+            beginPath(); roundedRect(rx + rw - 139.5f, oy + 40.5f, 131, 31, 3); strokeColor(accent); strokeWidth(1.f); stroke();
+            text(rx + rw - 74, oy + 57, lim ? fmt("LIMIT -%.1f DB", std::max(0.f, pv[kOutLimitDb])) : std::string("CLIP!"), 19, accent, ALIGN_CENTER | ALIGN_MIDDLE);
         }
         button(rx + rw - 140, oy + 80, 132, 32, on(kParamLimiter) ? "LIMITER ON" : "LIMITER OFF", on(kParamLimiter), [this] { toggle(kParamLimiter); }, 19);
     }
@@ -1910,8 +2047,8 @@ private:
         for (int t = 0; t < 5; ++t)
         {
             const bool sel = tagFilter == t;
-            if (sel) fill(20, top + 174 + t * 36.f, 200, 34, ink);
-            text(30, top + 191 + t * 36.f, kTags[t], 21, sel ? lcd : ink);
+            if (sel) fill(20, top + 174 + t * 36.f, 200, 34, accent);
+            text(30, top + 191 + t * 36.f, kTags[t], 21, sel ? accentOn : ink);
             addHit(20, top + 174 + t * 36.f, 200, 34, [this, t] { tagFilter = t; selPreset = 0; });
         }
         text(20, top + 370, "USER FOLDER:", 19, ink2);
@@ -1932,8 +2069,8 @@ private:
         for (int i = first; i < (int)list.size() && i < first + maxRows; ++i)
         {
             const bool sel = i == selPreset;
-            if (sel) fill(x, y, w, 34, ink);
-            const Color c = sel ? lcd : ink;
+            if (sel) fill(x, y, w, 34, accent);
+            const Color c = sel ? accentOn : ink;
             text(x + 8, y + 17, bank == 0 ? fmt("P%02.0f", list[(size_t)i].factory + 1) : fmt("U%02.0f", i + 1), 21, c);
             text(x + 58, y + 17, list[(size_t)i].name.substr(0, 26), 21, c);
             text(x + 360, y + 17, list[(size_t)i].tuning, 21, c);
@@ -1960,9 +2097,9 @@ private:
         const float sx = 912, sw = 350;
         titleBar(sx, top, sw, "SAVE CURRENT SOUND");
         text(sx, top + 44, "NAME (CLICK, THEN TYPE)", 20, ink2);
-        if (nameFocus) fill(sx, top + 58, sw, 44, ink);
+        if (nameFocus) fill(sx, top + 58, sw, 44, accent);
         frame(sx, top + 58, sw, 44);
-        text(sx + 10, top + 81, saveName + (nameFocus ? "_" : ""), 24, nameFocus ? lcd : ink);
+        text(sx + 10, top + 81, saveName + (nameFocus ? "_" : ""), 24, nameFocus ? accentOn : ink);
         addHit(sx, top + 58, sw, 44, [this] { nameFocus = true; });
         text(sx, top + 122, "INCLUDE", 20, ink2);
         y = top + 136;
@@ -2137,17 +2274,29 @@ private:
     enum { kFileNone = 0, kFileScl, kFileKbm, kFileImport, kFileExport, kFileIr };
     static constexpr int kHist = 120;
 
-    // Three grounds for the same line drawing: drafting (dark ink on paper), blueprint, night.
-    // `lcd` is the ground (the name is from the LCD design), `ghost` the unlit segments.
-    Color ink = Color(31, 43, 56), ink2 = Color(77, 90, 104), lcd = Color(243, 240, 231),
-          ghost = Color(206, 205, 201), frameCol = Color(217, 212, 199);
-    int theme = 0;
-    void setTheme(int t)
+    // Three grounds for the same line drawing: drafting (dark ink on paper), blueprint, night; and on each one of
+    // three accents (red pencil, viridian, ultramarine; never orange), the colour of whatever is on, lit or current.
+    // `lcd` is the ground (the name is from the LCD design), `ghost` the unlit segments, `hair` the frames' ink.
+    Color ink = Color(31, 43, 56), ink2 = Color(86, 99, 111), lcd = Color(243, 240, 231),
+          ghost = Color(206, 205, 201), frameCol = Color(217, 212, 199), hair = Color(31, 43, 56, 0.30f),
+          accent = Color(179, 38, 62), accentOn = Color(243, 240, 231);
+    int theme = 0, accentIdx = 0;
+    static Color withAlpha(Color c, float a) { c.alpha = a; return c; }
+    static constexpr const char* kAccentNames[3] = { "RED PENCIL", "VIRIDIAN", "ULTRAMARINE" };
+    void setTheme(int t, int a = -1)
     {
-        theme = t % 3;
-        if (theme == 0) { ink = Color(31, 43, 56); ink2 = Color(77, 90, 104); lcd = Color(243, 240, 231); ghost = Color(206, 205, 201); frameCol = Color(217, 212, 199); }
+        theme = ((t % 3) + 3) % 3;
+        if (a >= 0) accentIdx = a % 3;
+        if (theme == 0) { ink = Color(31, 43, 56); ink2 = Color(86, 99, 111); lcd = Color(243, 240, 231); ghost = Color(206, 205, 201); frameCol = Color(217, 212, 199); }
         if (theme == 1) { ink = Color(230, 240, 247); ink2 = Color(169, 195, 216); lcd = Color(22, 58, 92); ghost = Color(60, 92, 122); frameCol = Color(13, 35, 56); }
         if (theme == 2) { ink = Color(217, 220, 214); ink2 = Color(154, 161, 156); lcd = Color(23, 26, 29); ghost = Color(58, 62, 64); frameCol = Color(11, 13, 14); }
+        hair = withAlpha(ink, theme == 2 ? 0.26f : 0.30f);
+        static const Color acc[3][3] = {
+            { Color(179, 38, 62), Color(15, 122, 95), Color(42, 75, 201) },      // on paper
+            { Color(255, 154, 174), Color(111, 227, 196), Color(175, 196, 255) }, // on blueprint
+            { Color(242, 120, 140), Color(94, 209, 176), Color(142, 177, 255) } };// at night
+        accent = acc[theme][accentIdx];
+        accentOn = theme == 0 ? lcd : Color(20, 24, 27);
     }
     static constexpr float kDrawerTop = 70.f, kDrawerBottom = 748.f;
 
