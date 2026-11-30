@@ -1198,6 +1198,14 @@ private:
             } else { o[0] = -1.f; o[1] = o[2] = o[3] = 0.f; }
         }
 
+        // every key held on every keyboard (its own key or coupled to it), 16 keys to an output word, so the
+        // keyboards can light every key however many are down (the shown notes above are the last five)
+        for (int d = 0; d < kNumDivisions; ++d)
+            for (int w = 0; w < kHeldWordsPerDivision; ++w) {
+                unsigned m = 0;
+                for (int b = 0; b < 16; ++b) { const int k = w * 16 + b; if (k < kNumKeys && pallets[d][k].holds > 0) m |= 1u << b; }
+                outputs[kOutHeld0 - kOutFirst + d * kHeldWordsPerDivision + w] = (float)m;
+            }
         outputs[kOutReservoir - kOutFirst] = wind.reservoir * (1.f - wind.sag);
         outputs[kOutChestPd - kOutFirst] = wind.chest[kPedal];
         outputs[kOutChestGt - kOutFirst] = wind.chest[kGreat];

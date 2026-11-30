@@ -72,10 +72,13 @@ enum ParamId {
     kOutNote0,                       // 5 x (key, source, foot pressure mm, cents)
     kOutNoteLast = kOutNote0 + 5 * 4 - 1,
     kOutSilentKey,
-    kOutLid, kOutFan, kOutWindLeft, kOutChestPos,  // reservoir lid height 0..1, blower speed 0..1, seconds of stored wind left (-1 = supplied)                   // a key that was played but cannot sound: key + 1000 (outside the compass) or + 2000 (no stop drawn); 0 = none
+    kOutLid, kOutFan, kOutWindLeft, kOutChestPos,
+    kOutHeld0,                       // every key held, per division: 8 words of 16 keys each (0..65535)
+    kOutHeldLast = kOutHeld0 + 4 * 8 - 1,  // reservoir lid height 0..1, blower speed 0..1, seconds of stored wind left (-1 = supplied)                   // a key that was played but cannot sound: key + 1000 (outside the compass) or + 2000 (no stop drawn); 0 = none
     kNumParams
 };
 constexpr int kNumShownNotes = 5;
+constexpr int kHeldWordsPerDivision = 8;   // 128 keys / 16
 
 // "seen" bits per MPE zone (what the incoming data actually contains)
 // What each zone has received: see InputBits in MpeInput.hpp (kOutSeenLo / kOutSeenHi).
@@ -178,6 +181,13 @@ inline const ParamInfo& paramInfo(int id) {
         set(kOutFan,           { "out_fan", "Blower Speed", 0.f, 1.f, 0.f, kPOutput, "", 0, nullptr });
         set(kOutWindLeft,      { "out_wind_left", "Wind Left", -1.f, 100000.f, -1.f, kPOutput, "s", 0, nullptr });
         set(kOutSilentKey,     { "out_silent_key", "Key Without Pipes", 0.f, 4000.f, 0.f, kPOutput, "", 0, nullptr });
+        static char heldSyms[4 * kHeldWordsPerDivision][24];
+        static char heldNames[4 * kHeldWordsPerDivision][32];
+        for (int i = 0; i < 4 * kHeldWordsPerDivision; ++i) {
+            std::snprintf(heldSyms[i], 24, "out_held%d_%d", i / kHeldWordsPerDivision, i % kHeldWordsPerDivision);
+            std::snprintf(heldNames[i], 32, "Keys Held %d.%d", i / kHeldWordsPerDivision, i % kHeldWordsPerDivision);
+            table[kOutHeld0 + i] = { heldSyms[i], heldNames[i], 0.f, 65535.f, 0.f, kPOutput, "", 0, nullptr };
+        }
         static char noteSyms[kNumShownNotes * 4][24];
         static char noteNames[kNumShownNotes * 4][32];
         static const char* fields[4] = { "key", "src", "mm", "ct" };
