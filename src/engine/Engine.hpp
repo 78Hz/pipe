@@ -581,7 +581,7 @@ private:
         v.active = true; v.reed = isReed; v.slot = slotIndex(freeIdx);
         v.rank = rank; v.division = d; v.key = key; v.freq = (float)f;
         v.age = ++ageCounter;
-        v.rng = hash32((uint32_t)(rank * 7919 + key * 104729 + (int)v.age)) | 1u;
+        v.rng = hash32((uint32_t)(rank * 7919 + key * 104729 + (int)v.age) + seedOffset * 0x9E3779B9u) | 1u;
 
         // voicing belongs to a place in the compass, i.e. to the pitch the key plays, not to the key number
         const int k = std::max(0, std::min(kNumKeys - 1, (int)std::lround(p.pitch.keyFloat)));
@@ -589,7 +589,7 @@ private:
         v.voicedRatio = (float)(g.toeMM / kChestNominal[d]);
         v.flowWeight = (float)g.flowWeight;
         const float reg = std::pow(10.f, (voicing->rank[rank].key[kVRegulation][k] + rankBalanceDb(rank)) / 20.f);
-        const uint32_t seed = hash32((uint32_t)(rank * 131071 + key * 31 + d));
+        const uint32_t seed = hash32((uint32_t)(rank * 131071 + key * 31 + d) + seedOffset * 0x85EBCA6Bu);
 
         if (!isReed) {
             // An Opus 14 flue pipe, as built from the Pasi scales and cut to pitch (OrganPipes.hpp).
@@ -1411,6 +1411,11 @@ private:
     float idleSeconds = 0.f;
     bool altSpellingCC = false;
     uint32_t orderCounter = 0, ageCounter = 0;
+public:
+    // the breath noise's seeds come from (rank, key, notes played) and this: 0 in the plugin; the tests vary it to
+    // hear whether a pipe's speech rests on one particular draw of its noise (which differs between compilers)
+    uint32_t seedOffset = 0;
+private:
     Tuning tuning;
     std::unique_ptr<Voicing> voicing, pendingVoicing;
     std::unique_ptr<PipeEditSet> pipeEdits, pendingEdits;
