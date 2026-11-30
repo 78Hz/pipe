@@ -63,4 +63,4 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPIPE_IR_DIR="$PWD/irs"
           cmake --build build --target pipe_render_test --parallel
       - name: Rooms under several chords
-        run: PIPE_ROOM_DIAG=1 ./build/pipe_render_test build/chord.wav | grep -E "^diag|room loudness|  (ST|YORK|JACK|LITE)"
+        run: ./build/pipe_render_test build/chord.wav | grep -E "room loudness|  (ST|YORK|JACK|LITE)|FAIL|ALL CHECKS"

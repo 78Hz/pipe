@@ -309,10 +309,14 @@ int main(int argc, char** argv) {
         std::remove(path);
     }
 
-    // ---- 7. Every room at the same loudness, none overloading (limiter off so nothing is hidden)
+    // ---- 7. Every room at the same loudness, none overloading (limiter off so nothing is hidden). A room's loudness
+    // is heard over six chords up the compass (the same voicing on C, D, E, F, G and A), their energies summed: one
+    // chord's partials fall on a few dozen frequencies, where a room's own resonances lift or sink it by 3 - 5 dB
+    // (measured on GitHub's build: the Jack Lyons Hall +4.9 dB on the C chord, +1.4 on D, -0.3 on G; York Minster
+    // -2.6 on C, +3.1 on D), so a single chord measures the chord's luck as much as the room.
     {
-        std::vector<int> chord = { 36, 48, 55, 60, 64, 67 };
-        auto loud = [&](int room, int mic, float mix, double& peak) {
+        static const int kChord[6] = { 36, 48, 55, 60, 64, 67 }, kShift[6] = { 0, 2, 4, 5, 7, 9 };
+        auto loudChord = [&](int room, int mic, float mix, int shift, double& peak) {
             auto en = std::make_unique<Engine>();
             en->prepare(fs);
             for (int s = 0; s < kNumStops; ++s) en->setParameter(s, paramInfo(s).def);   // P01 registration
@@ -322,46 +326,42 @@ int main(int argc, char** argv) {
             int waited = 0;
             do { run(en, 480); std::this_thread::sleep_for(std::chrono::milliseconds(10)); ++waited; }
             while (en->getParameter(kOutRoomStatus) == kRoomBuilding && waited < 600);
-            if (roomIsMeasured(room) && en->getParameter(kOutRoomStatus) == kRoomNoData) return -999.0;
+            if (roomIsMeasured(room) && en->getParameter(kOutRoomStatus) == kRoomNoData) return -1.0;
             run(en, fs / 2);
-            const std::vector<int> keys = chord;
-            for (int k : keys) { uint8_t on[3] = { 0x90, (uint8_t)k, 100 }; en->midi(on, 3); }
+            for (int k : kChord) { uint8_t on[3] = { 0x90, (uint8_t)(k + shift), 100 }; en->midi(on, 3); }
             std::vector<float> a(fs * 4), b(fs * 4);
             for (int i = 0; i < fs * 4; i += 64) {
-                if (i == fs * 3) for (int k : keys) { uint8_t off[3] = { 0x80, (uint8_t)k, 64 }; en->midi(off, 3); }
+                if (i == fs * 3) for (int k : kChord) { uint8_t off[3] = { 0x80, (uint8_t)(k + shift), 64 }; en->midi(off, 3); }
                 en->render(&a[i], &b[i], 64);
             }
-            peak = 0; double e = 0;
+            double e = 0;
             for (int i = 0; i < fs * 4; ++i) peak = std::max(peak, (double)std::max(std::fabs(a[i]), std::fabs(b[i])));
             for (int i = fs; i < fs * 3; ++i) e += 0.5 * ((double)a[i] * a[i] + (double)b[i] * b[i]);
-            return 10 * std::log10(e / (2 * fs) + 1e-20);
+            return e / (2 * fs);
         };
-        double pk;
-        if (std::getenv("PIPE_ROOM_DIAG")) {   // diagnosis: the same rooms under other chords and single notes
-            const std::vector<std::vector<int>> chords = { { 36, 48, 55, 60, 64, 67 }, { 38, 50, 57, 62, 66, 69 }, { 41, 53, 60, 65, 69, 72 },
-                                                           { 43, 55, 62, 67, 71, 74 }, { 45, 57, 64, 69, 73, 76 }, { 48 }, { 60 }, { 72 }, { 84 } };
-            for (const auto& c : chords) {
-                chord = c; const double r0 = loud(kRoomDry, 0, 0.55f, pk);
-                printf("diag chord");
-                for (int k : c) printf(" %d", k);
-                printf(" (dry %.1f dBFS):", r0);
-                for (int room = 0; room < kNumRooms; ++room) {
-                    if (!roomIsMeasured(room)) continue;
-                    for (int mic = 0; mic < 3; ++mic) { const double l = loud(room, mic, 0.55f, pk); printf(" %s/%d %+.1f", kRoomLabels[room], mic, l - r0); }
-                }
-                printf("\n");
+        // -> the six chords' summed level (dB re full scale), their spread (dB, highest - lowest relative to dry), peak
+        std::vector<double> dryE(6);
+        auto loud = [&](int room, int mic, float mix, double& peak, double& lo, double& hi) {
+            double sum = 0; peak = 0; lo = 1e9; hi = -1e9;
+            for (int c = 0; c < 6; ++c) {
+                const double e = loudChord(room, mic, mix, kShift[c], peak);
+                if (e < 0) return -999.0;
+                if (room == kRoomDry) dryE[(size_t)c] = e;
+                const double rel = 10 * std::log10((e + 1e-20) / (dryE[(size_t)c] + 1e-20));
+                lo = std::min(lo, rel); hi = std::max(hi, rel);
+                sum += e;
             }
-            chord = { 36, 48, 55, 60, 64, 67 };
-        }
-        const double ref = loud(kRoomDry, 0, 0.55f, pk);
-        printf("room loudness, full chord, limiter off (relative to dry %.1f dBFS RMS, peak %.2f):\n", ref, pk);
+            return 10 * std::log10(sum / 6 + 1e-20);
+        };
+        double pk, lo, hi; const double ref = loud(kRoomDry, 0, 0.55f, pk, lo, hi);
+        printf("room loudness, six chords, limiter off (relative to dry %.1f dBFS RMS, peak %.2f; in brackets the chords' range):\n", ref, pk);
         for (int room = 0; room < kNumRooms; ++room) {
             if (room == kRoomCustom || room == kRoomDry) continue;
             for (int mic = 0; mic < 3; ++mic) for (float mix : { 0.55f, 1.f }) {
-                const double l = loud(room, mic, mix, pk);
+                const double l = loud(room, mic, mix, pk, lo, hi);
                 if (l < -900) { if (mic == 0 && mix < 1.f) printf("  %-22s not in this build\n", kRoomLabels[room]); continue; }
                 const bool bad = std::fabs(l - ref) > 3.0 || pk >= 1.0;
-                printf("  %-22s %-8s mix %3.0f%%: %+5.1f dB, peak %.2f%s\n", kRoomLabels[room], kMicLabels[mic], mix * 100, l - ref, pk, bad ? "   <-- FAIL" : "");
+                printf("  %-22s %-8s mix %3.0f%%: %+5.1f dB [%+.1f .. %+.1f], peak %.2f%s\n", kRoomLabels[room], kMicLabels[mic], mix * 100, l - ref, lo, hi, pk, bad ? "   <-- FAIL" : "");
                 if (bad) ++failures;
             }
         }
