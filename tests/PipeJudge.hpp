@@ -45,6 +45,24 @@ inline double partialDbHann(const float* x, int n, double f, double fs) {
     for (int i = 0; i < n; ++i) z += (double)x[i] * (0.5 - 0.5 * std::cos(2 * M_PI * i / n)) * std::polar(1.0, -2 * M_PI * f * i / fs);
     return 20 * std::log10(4 * std::abs(z) / n + 1e-20);
 }
+// Brightness: the spectral centroid in harmonics of the note (sum h w A_h / sum w A_h, partials through a Hann window,
+// at most 256). The partials are weighed in smoothly towards the top: w = 1 to 10 kHz, falling as a raised cosine to 0
+// at 18 kHz (under 0.45 of either rate's Nyquist, so both rates hear the same). A hard cut there would make the
+// centroid of a treble pipe jump each time a partial crossed it (a 4 kHz pipe has four), and neighbouring pipes would
+// differ by 20 % in a measure, not in sound. A flute about 1.2, a principal 2 - 3, a reed 4 - 10. Evenness along a
+// rank is judged on its logarithm (judge::kTimbreTol).
+inline double centroidHarm(const float* x, int n, double f, double fs) {
+    const int H = std::min(256, (int)(std::min(18000.0, 0.45 * fs) / f));
+    std::vector<double> w((size_t)n); for (int i = 0; i < n; ++i) w[(size_t)i] = (0.5 - 0.5 * std::cos(2 * M_PI * i / n)) * x[i];
+    double sa = 0, sha = 0;
+    for (int h = 1; h <= H; ++h) {
+        const std::complex<double> step = std::polar(1.0, -2 * M_PI * h * f / fs); std::complex<double> ph = 1, z = 0;
+        for (int i = 0; i < n; ++i) { z += w[(size_t)i] * ph; ph *= step; if ((i & 1023) == 1023) ph /= std::abs(ph); }
+        const double fh = h * f, wt = fh <= 10000.0 ? 1.0 : 0.5 + 0.5 * std::cos(M_PI * (fh - 10000.0) / 8000.0);
+        const double a = wt * std::abs(z); sa += a; sha += h * a;
+    }
+    return sa > 0 ? sha / sa : 0;
+}
 // Refine a frequency estimate from the phase advance between the two halves of longer and longer
 // stretches (each stretch short enough for the error left by the one before).
 inline double finePitch(const float* x, int n, double f, double fs, int firstLen = 0) {
@@ -196,6 +214,12 @@ constexpr double kReleaseLimit = 100.0;   // cents: Pykett's semitone
 // the release limit), and its speech within (1 + m) / 2 of its allowance, so that a pipe passes the pipe test
 // (which holds every pipe to the limits themselves, m = 1) at either rate and from run to run with room to spare.
 inline double gMargin = 1.0;
+// Regulation (a voiced rank is even): each pipe within 1.5 dB of a smooth level curve through its rank, and its
+// brightness within kTimbreTol (log2) of a smooth curve of brightness.
+constexpr double kLevelTol = 1.5;
+// 0.25 (19 %): the ranks that are regulated in level (the principals, the mixtures, within 1 dB) reach 0.19 at most
+// about their own brightness curve; the pipes of another regime stand 0.4 - 1.7 off theirs.
+inline double kTimbreTol = 0.25;
 // one thread's margin for the moment (passAt), in place of gMargin; < 0: gMargin
 inline thread_local double gMarginHere = -1.0;
 inline double margin() { return gMarginHere >= 0 ? gMarginHere : gMargin; }
@@ -212,6 +236,9 @@ struct Verdict {
     double release = 0;           // let go: the furthest its pitch moves while it dies (cents; flues, releaseGlide)
     double sag = 0;               // after a deep sag (its pallet all but shut, then open again): its pitch (cents)
     double level = -300;          // the pipe's level (dB RMS)
+    double bright = 0;            // its brightness (centroidHarm of the first strike, harmonics)
+    // regulation: where the rank's smooth curves put this pipe (Options::target); NaN = not judged
+    double levelTarget = NAN, brightTarget = NAN;
     double rawFirst = 9999;       // first strike: the strongest partial near the note (cents), register aside
     double speechPeriods = 0;      // to its level and its note, whichever is later
     double notePeriods = 0;        // to its note (the sound repeating at the note's period)
@@ -226,10 +253,14 @@ struct Verdict {
     bool speechOk() const { return speechPeriods <= speechLimit * 0.5 * (1.0 + margin()); }
     bool tremOk() const { return std::fabs(tremCents) <= 10.0 * margin() && tremLevel > -6.0; }
     bool releaseOk() const { return release <= kReleaseLimit * margin(); }
+    // regulated: within kLevelTol of its rank's level curve and kTimbreTol (log2 of brightness) of its brightness curve
+    double levelOff() const { return std::isnan(levelTarget) ? 0.0 : level - levelTarget; }
+    double brightOff() const { return std::isnan(brightTarget) || bright <= 0 ? 0.0 : std::log2(bright / brightTarget); }
+    bool evenOk() const { return std::fabs(levelOff()) <= kLevelTol * margin() && std::fabs(brightOff()) <= kTimbreTol * margin(); }
     bool sagOk() const { return std::fabs(sag) <= (reed ? 3.0 : 1.5) * margin(); }
     // passes at margin m (1: the limits themselves, as the pipe test holds them)
     bool passAt(double m) const { const double was = gMarginHere; gMarginHere = m; const bool ok = pass(); gMarginHere = was; return ok; }
-    bool pass() const { return played && registerOk() && firstOk() && againOk() && speechOk() && holdOk() && velOk() && tremOk() && releaseOk() && sagOk(); }
+    bool pass() const { return played && registerOk() && firstOk() && againOk() && speechOk() && holdOk() && velOk() && tremOk() && releaseOk() && sagOk() && evenOk(); }
     // how far from passing (0 = passes): register faults count most, then each margin exceeded
     double badness() const {
         if (!played) return 0;
@@ -239,7 +270,8 @@ struct Verdict {
         auto over = [](double x, double lim) { return std::max(0.0, x / lim - 1.0); };
         const double m = margin(), tol = reed ? 3.0 : 1.5;
         return over(std::fabs(first), 3.0 * m) + over(std::fabs(again), tol * m) + over(holdWorst, 3.0 * m) + over(holdLevel, 2.0 * m)
-             + over(speechPeriods, speechLimit * 0.5 * (1 + m)) + over(velWorst, tol * m) + over(std::fabs(tremCents), 10.0 * m) + over(-tremLevel, 6.0) + over(release, kReleaseLimit * m) + over(std::fabs(sag), tol * m);
+             + over(speechPeriods, speechLimit * 0.5 * (1 + m)) + over(velWorst, tol * m) + over(std::fabs(tremCents), 10.0 * m) + over(-tremLevel, 6.0) + over(release, kReleaseLimit * m) + over(std::fabs(sag), tol * m)
+             + over(std::fabs(levelOff()), kLevelTol * m) + over(std::fabs(brightOff()), kTimbreTol * m);
     }
     // the first thing wrong, for a report
     std::string fault() const {
@@ -260,14 +292,95 @@ struct Verdict {
         if (!tremOk()) { std::snprintf(b, sizeof b, "under the tremulant %+.1f c, %+.1f dB", tremCents, tremLevel); return b; }
         if (!releaseOk()) { std::snprintf(b, sizeof b, "let go: its pitch moves %.0f c as it dies", release); return b; }
         if (!sagOk()) { std::snprintf(b, sizeof b, "after a deep sag %+.1f c", sag); return b; }
+        if (!evenOk()) { std::snprintf(b, sizeof b, "uneven: level %+.1f dB, brightness %+.0f %% off its rank", levelOff(), 100 * (std::exp2(brightOff()) - 1)); return b; }
         return "ok";
     }
 };
+
+// A rank's smooth curve through its pipes (for regulation): a robust local line (LOESS) over the pipes' pitch in
+// semitones (a mixture's breaks fall on pipes of the same size), each fitted from the pipes within 6 semitones,
+// tricube-weighted, three passes of bisquare weights so a pipe that stands out does not pull the curve to itself.
+// x: semitones; y: values; w0: each pipe's say in the fit (0: a pipe in a weak regime, judged against the curve but not
+// part of it, judge::levelWeights); returns the curve at each x.
+inline std::vector<double> rankCurve(const std::vector<double>& x, const std::vector<double>& y, std::vector<double> w0 = {}, double half = 6.0) {
+    const size_t n = x.size(); if (w0.empty()) w0.assign(n, 1.0);
+    std::vector<double> fit(n, 0.0), rob = w0;
+    for (int pass = 0; pass < 4; ++pass) {
+        for (size_t i = 0; i < n; ++i) {
+            double h = half; int got = 0;
+            for (;;) { got = 0; for (size_t j = 0; j < n; ++j) got += w0[j] > 0 && std::fabs(x[j] - x[i]) < h; if (got >= 5 || h > 48) break; h *= 1.5; }
+            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (size_t j = 0; j < n; ++j) {
+                const double d = std::fabs(x[j] - x[i]) / h; if (d >= 1) continue;
+                const double t = 1 - d * d * d, w = t * t * t * rob[j];
+                sw += w; sx += w * x[j]; sy += w * y[j]; sxx += w * x[j] * x[j]; sxy += w * x[j] * y[j];
+            }
+            const double den = sw * sxx - sx * sx;
+            fit[i] = sw <= 0 ? y[i] : std::fabs(den) < 1e-9 * sw * sw ? sy / sw : (sy * sxx - sx * sxy + (sw * sxy - sx * sy) * x[i]) / den;
+        }
+        if (pass == 3) break;
+        std::vector<double> r(n), rs; for (size_t i = 0; i < n; ++i) { r[i] = std::fabs(y[i] - fit[i]); if (w0[i] > 0) rs.push_back(r[i]); }
+        if (rs.empty()) break;
+        std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end()); const double med = std::max(1e-9, rs[rs.size() / 2]);
+        for (size_t i = 0; i < n; ++i) { const double u = r[i] / (6 * med); rob[i] = w0[i] * (u >= 1 ? 0 : (1 - u * u) * (1 - u * u)); }
+    }
+    return fit;
+}
+
+// A rank's regulation curve (what its pipes are judged against): one smooth curve over the whole compass, a robust
+// quadratic in semitones (bisquare at 4.685 MAD-sigma), going on straight beyond the pipes it is fitted from. A voiced
+// rank has no steps: where a stretch of pipes stands off (a weak regime the generator settled on, a break voiced on
+// one side only), the curve is the rest of the rank's, not a bend through them. w0: each pipe's say in the fit
+// (0: judged against the curve, not part of it).
+inline std::vector<double> rankLine(const std::vector<double>& x, const std::vector<double>& y, std::vector<double> w0 = {}) {
+    const size_t n = x.size(); if (w0.empty()) w0.assign(n, 1.0);
+    std::vector<double> w = w0, fit(n, 0.0);
+    double xm = 0, sw0 = 0; for (size_t i = 0; i < n; ++i) { xm += w0[i] * x[i]; sw0 += w0[i]; } xm /= std::max(1e-9, sw0);
+    double lo = 1e9, hi = -1e9; for (size_t i = 0; i < n; ++i) if (w0[i] > 0) { lo = std::min(lo, x[i]); hi = std::max(hi, x[i]); }
+    for (int it = 0; it < 25; ++it) {
+        double S[3][4] = {};
+        for (size_t i = 0; i < n; ++i) { const double t = x[i] - xm, b3[3] = { 1, t, t * t };
+            for (int a = 0; a < 3; ++a) { for (int c = 0; c < 3; ++c) S[a][c] += w[i] * b3[a] * b3[c]; S[a][3] += w[i] * b3[a] * y[i]; } }
+        bool ok = true;
+        for (int a = 0; a < 3 && ok; ++a) { int pv = a; for (int r = a + 1; r < 3; ++r) if (std::fabs(S[r][a]) > std::fabs(S[pv][a])) pv = r;
+            for (int c = 0; c < 4; ++c) std::swap(S[a][c], S[pv][c]);
+            if (std::fabs(S[a][a]) < 1e-12) { ok = false; break; }
+            for (int r = 0; r < 3; ++r) if (r != a) { const double f = S[r][a] / S[a][a]; for (int c = 0; c < 4; ++c) S[r][c] -= f * S[a][c]; } }
+        const double c0 = ok ? S[0][3] / S[0][0] : 0, c1 = ok ? S[1][3] / S[1][1] : 0, c2 = ok ? S[2][3] / S[2][2] : 0;
+        auto at = [&](double xx) { const double e = xx < lo ? lo : xx > hi ? hi : xx, t = e - xm; return c0 + c1 * t + c2 * t * t + (c1 + 2 * c2 * t) * (xx - e); };
+        std::vector<double> rs;
+        for (size_t i = 0; i < n; ++i) { fit[i] = at(x[i]); if (w0[i] > 0) rs.push_back(std::fabs(y[i] - fit[i])); }
+        if (rs.empty()) break;
+        std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end());
+        const double sg = std::max(1e-3, rs[rs.size() / 2] / 0.6745);
+        for (size_t i = 0; i < n; ++i) { const double u = std::fabs(y[i] - fit[i]) / (4.685 * sg); w[i] = w0[i] * (u >= 1 ? 0 : (1 - u * u) * (1 - u * u)); }
+    }
+    return fit;
+}
+// The pipes a rank's level curve is fitted from: not those more than 8 dB under the 75th percentile of the rank (a
+// weak regime: a stop is never meant to fall 8 dB under itself from one stretch of the compass to the next; the
+// louder stretch is taken as the stop, since a pipe voiced in a poor regime speaks weakly, not loudly). A flue rank
+// keeps within that of itself over its compass, so its pipes are compared with the whole rank; a reed's treble falls
+// away from its bass by far more (Trompette 8' III: -24 dB at C, -41 dB at the top), so a reed pipe is compared with
+// the pipes within half = 12 semitones of it (x in semitones; half <= 0: the whole rank).
+inline std::vector<double> levelWeights(const std::vector<double>& x, const std::vector<double>& lev, double half = 0.0) {
+    std::vector<double> w(lev.size());
+    for (size_t i = 0; i < lev.size(); ++i) {
+        std::vector<double> s; for (size_t j = 0; j < lev.size(); ++j) if (half <= 0 || std::fabs(x[j] - x[i]) <= half + 1e-9) s.push_back(lev[j]);
+        std::sort(s.begin(), s.end());
+        const double p75 = s[std::min(s.size() - 1, (size_t)(0.75 * (s.size() - 1) + 0.5))];
+        w[i] = lev[i] >= p75 - 8.0 ? 1.0 : 0.0;
+    }
+    return w;
+}
+// the half-width levelWeights uses for a rank
+inline double levelWindow(bool reed) { return reed ? 12.0 : 0.0; }
 
 struct Options {
     bool full = true;      // false: only what the pipe test's first part has always judged (first strike, re-strike)
     bool verbose = false;
     bool stopEarly = false;   // stop at the first fault found (the voicer's quick reject)
+    double levelTarget = NAN, brightTarget = NAN;   // regulation: the rank's curves at this pipe (dB, harmonics); NaN = not judged
 };
 
 // How soon a pipe must speak, in its own periods (within 6 dB of its settled level): 30 periods, a keen
@@ -308,10 +421,12 @@ inline Verdict judgePipe(Rig& g, int r, int key, const Options& o = Options()) {
     const auto first = g.tail(firstWin);
     v.level = rmsDb(first.data(), (int)first.size());
     if (v.level < -75) { v.silent = true; return v; }
+    v.levelTarget = o.levelTarget; v.brightTarget = o.brightTarget;
     v.rawFirst = v.tiny ? 0.0 : centsRaw(first.data(), (int)first.size(), f, fs);
     v.first = cents(first);
     if (v.first > 9000) { v.wrongFirst = true; return v; }
-    if (o.stopEarly && !v.firstOk()) return v;
+    if (!v.tiny) v.bright = centroidHarm(first.data(), (int)first.size(), f * std::exp2(v.first / 1200.0), fs);
+    if (o.stopEarly && (!v.firstOk() || !v.evenOk())) return v;
     // time to speech: the first 10 ms stretch within 6 dB of the settled level
     for (int i = 0; i + 480 < (int)(hold * fs); i += 96) {
         double e = 0; for (int j = 0; j < 480; ++j) { const double s = 0.5 * (g.L[t0 + (size_t)(i + j)] + g.R[t0 + (size_t)(i + j)]); e += s * s; }

@@ -116,7 +116,8 @@ static double et(int key) { return 440.0 * std::pow(2.0, (key - 69) / 12.0); }
 static void everyPipe() {
     std::printf("1. every pipe of every rank: speaks promptly, right register, in tune (12-TET, a' = 440), holds, under the tremulant, dies within a semitone\n");
     std::printf("   %-26s %5s %6s %6s %7s %7s %7s %6s %6s %7s %7s %7s\n", "rank", "pipes", "fail", "first", "again", "hold c", "hold dB", "vel", "trem", "speech", "of", "let go");
-    struct Row { int pipes = 0, fail = 0; double first = 0, again = 0, hold = 0, holdDb = 0, vel = 0, trem = 0, speech = 0, speechLim = 0, rel = 0; std::string bad; };
+    struct Row { int pipes = 0, fail = 0; double first = 0, again = 0, hold = 0, holdDb = 0, vel = 0, trem = 0, speech = 0, speechLim = 0, rel = 0; std::string bad;
+                 std::vector<double> x, lev, xb, br; std::vector<int> keys, keysB; };
     std::vector<Row> rows((size_t)kNumRanks);
     std::atomic<int> next{0};
     const bool verbose = std::getenv("PIPE_TEST_VERBOSE") != nullptr;
@@ -135,6 +136,8 @@ static void everyPipe() {
                 row.hold = std::max(row.hold, v.holdWorst); row.holdDb = std::max(row.holdDb, v.holdLevel); row.vel = std::max(row.vel, v.velWorst);
                 row.trem = std::max(row.trem, std::fabs(v.tremCents)); row.rel = std::max(row.rel, v.release);
                 if (v.speechPeriods / v.speechLimit > row.speech / std::max(1e-9, row.speechLim)) { row.speech = v.speechPeriods; row.speechLim = v.speechLimit; }
+                if (!v.silent) { row.x.push_back(12 * std::log2(judge::pipeHz(r, key) / 440.0)); row.lev.push_back(v.level); row.keys.push_back(key); }
+                if (v.bright > 0) { row.xb.push_back(12 * std::log2(judge::pipeHz(r, key) / 440.0)); row.br.push_back(std::log2(v.bright)); row.keysB.push_back(key); }
                 if (!v.pass()) { ++row.fail; char b[120]; std::snprintf(b, sizeof b, " %d:%s;", key, v.fault().c_str()); row.bad += b; }
             }
         }
@@ -148,6 +151,26 @@ static void everyPipe() {
         std::printf("   %-26s %5d %6d %6.2f %7.2f %7.2f %7.2f %6.2f %6.1f %7.0f %7.0f %7.0f\n", kRanks[r].name, row.pipes, row.fail, row.first, row.again, row.hold, row.holdDb, row.vel, row.trem, row.speech, row.speechLim, row.rel);
         if (row.fail) std::printf("      %s\n", row.bad.substr(0, 600).c_str());
         check(row.fail == 0, "%s: all %d pipes speak promptly in the right register, in tune, hold, under the tremulant, and die within a semitone", kRanks[r].name, row.pipes);
+    }
+    // regulation: every rank even in level and brightness about its own regulation curves (judge::rankLine)
+    std::printf("   regulation (each pipe against its rank's regulation curve): level within %.1f dB, brightness within %.0f %%\n", judge::kLevelTol, 100 * (std::exp2(judge::kTimbreTol) - 1));
+    std::printf("   %-26s %8s %6s %10s %6s\n", "rank", "level dB", "off", "bright %", "off");
+    for (int r = 0; r < kNumRanks; ++r) {
+        const Row& row = rows[(size_t)r];
+        if (row.x.size() < 5) continue;
+        const auto lw = judge::levelWeights(row.x, row.lev, judge::levelWindow(kRanks[r].kind == kKindReed));
+        const auto lf = judge::rankCurve(row.x, row.lev, lw);
+        double wl = 0; int nl = 0; std::string bad;
+        for (size_t i = 0; i < lf.size(); ++i) { const double d = row.lev[i] - lf[i]; wl = std::max(wl, std::fabs(d)); if (std::fabs(d) > judge::kLevelTol) { ++nl; char b[40]; std::snprintf(b, sizeof b, " %d:%+.1fdB", row.keys[i], d); bad += b; } }
+        double wb = 0; int nb = 0;
+        if (row.xb.size() >= 5) {
+            std::vector<double> wq; for (int k : row.keysB) { double w = 1; for (size_t j = 0; j < row.keys.size(); ++j) if (row.keys[j] == k) w = lw[j]; wq.push_back(w); }
+            const auto bf = judge::rankCurve(row.xb, row.br, wq);
+            for (size_t i = 0; i < bf.size(); ++i) { const double d = row.br[i] - bf[i]; wb = std::max(wb, std::fabs(d)); if (std::fabs(d) > judge::kTimbreTol) { ++nb; char b[40]; std::snprintf(b, sizeof b, " %d:%+.0f%%", row.keysB[i], 100 * (std::exp2(d) - 1)); bad += b; } }
+        }
+        std::printf("   %-26s %8.1f %6d %10.0f %6d\n", kRanks[r].name, wl, nl, 100 * (std::exp2(wb) - 1), nb);
+        if (nl + nb) std::printf("      %s\n", bad.substr(0, 600).c_str());
+        check(nl + nb == 0, "%s: regulated (level within %.1f dB, brightness within %.0f %% of its rank's curves)", kRanks[r].name, judge::kLevelTol, 100 * (std::exp2(judge::kTimbreTol) - 1));
     }
 }
 
