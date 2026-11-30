@@ -311,6 +311,7 @@ int main(int argc, char** argv) {
 
     // ---- 7. Every room at the same loudness, none overloading (limiter off so nothing is hidden)
     {
+        std::vector<int> chord = { 36, 48, 55, 60, 64, 67 };
         auto loud = [&](int room, int mic, float mix, double& peak) {
             auto en = std::make_unique<Engine>();
             en->prepare(fs);
@@ -323,7 +324,7 @@ int main(int argc, char** argv) {
             while (en->getParameter(kOutRoomStatus) == kRoomBuilding && waited < 600);
             if (roomIsMeasured(room) && en->getParameter(kOutRoomStatus) == kRoomNoData) return -999.0;
             run(en, fs / 2);
-            const int keys[6] = { 36, 48, 55, 60, 64, 67 };
+            const std::vector<int> keys = chord;
             for (int k : keys) { uint8_t on[3] = { 0x90, (uint8_t)k, 100 }; en->midi(on, 3); }
             std::vector<float> a(fs * 4), b(fs * 4);
             for (int i = 0; i < fs * 4; i += 64) {
@@ -335,7 +336,24 @@ int main(int argc, char** argv) {
             for (int i = fs; i < fs * 3; ++i) e += 0.5 * ((double)a[i] * a[i] + (double)b[i] * b[i]);
             return 10 * std::log10(e / (2 * fs) + 1e-20);
         };
-        double pk; const double ref = loud(kRoomDry, 0, 0.55f, pk);
+        double pk;
+        if (std::getenv("PIPE_ROOM_DIAG")) {   // diagnosis: the same rooms under other chords and single notes
+            const std::vector<std::vector<int>> chords = { { 36, 48, 55, 60, 64, 67 }, { 38, 50, 57, 62, 66, 69 }, { 41, 53, 60, 65, 69, 72 },
+                                                           { 43, 55, 62, 67, 71, 74 }, { 45, 57, 64, 69, 73, 76 }, { 48 }, { 60 }, { 72 }, { 84 } };
+            for (const auto& c : chords) {
+                chord = c; const double r0 = loud(kRoomDry, 0, 0.55f, pk);
+                printf("diag chord");
+                for (int k : c) printf(" %d", k);
+                printf(" (dry %.1f dBFS):", r0);
+                for (int room = 0; room < kNumRooms; ++room) {
+                    if (!roomIsMeasured(room)) continue;
+                    for (int mic = 0; mic < 3; ++mic) { const double l = loud(room, mic, 0.55f, pk); printf(" %s/%d %+.1f", kRoomLabels[room], mic, l - r0); }
+                }
+                printf("\n");
+            }
+            chord = { 36, 48, 55, 60, 64, 67 };
+        }
+        const double ref = loud(kRoomDry, 0, 0.55f, pk);
         printf("room loudness, full chord, limiter off (relative to dry %.1f dBFS RMS, peak %.2f):\n", ref, pk);
         for (int room = 0; room < kNumRooms; ++room) {
             if (room == kRoomCustom || room == kRoomDry) continue;
