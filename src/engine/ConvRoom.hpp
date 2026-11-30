@@ -376,9 +376,12 @@ private:
             status.store(lastStatus);
             return;
         }
-        // measured trim (tests/render_test.cpp, section 7, 2026-11-17): after the spectral match St Andrew's
-        // Lyndhurst still played a held chord 2.9 - 3.6 dB above dry (its long low-mid tail); -1 dB brings it within 3
-        if (r.room == 0) { const float t = std::pow(10.f, -1.0f / 20.f); for (auto& v : L) v *= t; for (auto& v : R) v *= t; }
+        // measured trims (tests/render_test.cpp, section 7): after the spectral match each measured room still plays
+        // the organ louder than dry, heard over six chords (2026-11-30, every microphone and mix): St Andrew's
+        // Lyndhurst -0.1 dB (with its earlier -1 dB trim), St Margaret's +2.5, York Minster +1.8, the Jack Lyons Hall
+        // +2.1 (one chord had set the St Andrew's trim before, and had hidden the others)
+        static const float kTrimDb[4] = { -1.0f, -2.5f, -1.8f, -2.1f };
+        if (r.room >= 0 && r.room < 4) { const float t = std::pow(10.f, kTrimDb[r.room] / 20.f); for (auto& v : L) v *= t; for (auto& v : R) v *= t; }
         auto* conv = new StereoConvolver(L, R, r.block);
         delete incoming.exchange(conv);
         lastStatus = kRoomReady;

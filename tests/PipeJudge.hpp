@@ -129,7 +129,11 @@ struct Rig {
     std::unique_ptr<Engine> en;
     std::vector<float> L, R;
     int fs = 48000;
-    explicit Rig(int sampleRate = 48000) : fs(sampleRate) { en = std::make_unique<Engine>(); reset(); }
+    explicit Rig(int sampleRate = 48000) : fs(sampleRate) {
+        en = std::make_unique<Engine>();
+        if (const char* sd = std::getenv("PIPE_SEED")) en->seedOffset = (uint32_t)std::strtoul(sd, nullptr, 10);
+        reset();
+    }
     void reset() {
         en->prepare(fs);
         for (int i = 0; i < kOutFirst; ++i) en->setParameter(i, paramInfo(i).def);

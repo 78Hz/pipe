@@ -73,8 +73,14 @@ static void targetFor(int rank, int key, double& level, double& bright) {
 }
 struct Bench {
     std::vector<std::unique_ptr<judge::Rig>> rigs;
+    // the pipe as installed, for ROBUST
+    bool hasF = false, hasR = false; FluePipeSpec lastF{}; ReedPipeSpec lastR{};
     Bench() { for (int fs : rates()) rigs.push_back(std::make_unique<judge::Rig>(fs)); }
     void install(const PipeRef& p, const FluePipeSpec* f, const ReedPipeSpec* r) {
+        hasF = f != nullptr; hasR = r != nullptr; if (f) lastF = *f; if (r) lastR = *r;
+        put(p, f, r);
+    }
+    void put(const PipeRef& p, const FluePipeSpec* f, const ReedPipeSpec* r) {
         for (auto& g : rigs) {
             auto set = std::make_unique<PipeEditSet>();
             if (f) set->flue[p.rank * 128 + p.key] = *f;
@@ -87,6 +93,27 @@ struct Bench {
         std::vector<judge::Verdict> v;
         judge::Options o = o0; targetFor(p.rank, p.key, o.levelTarget, o.brightTarget);
         for (auto& g : rigs) { v.push_back(judge::judgePipe(*g, p.rank, p.key, o)); if (o.stopEarly && !v.back().pass()) break; }
+        // ROBUST=1: a pipe that passes must pass again with its length changed by one part in 100,000 either way (a
+        // fiftieth of a cent, which the tuner takes up), and by a tenth of that. A pipe whose speech turns on so small a change is at a
+        // bifurcation: it passes or fails with the last bits of the arithmetic, which differ between compilers and
+        // their maths libraries (the Unterwerk Clairon 4' at c#7 held within 0.5 c here and drifted 8 c on
+        // GitHub's Linux build; changing its tongue's curve by 1e-5 drifts it 6 c here too).
+        // (ROBUST=<e>: those changes are e and e / 10 either way)
+        static const bool robust = std::getenv("ROBUST") != nullptr;
+        static const double re = [] { const char* r = std::getenv("ROBUST"); const double x = r ? std::atof(r) : 0.0; return x > 0 && x < 0.01 ? x : 1e-5; }();
+        if (robust && v.size() == rigs.size() && std::all_of(v.begin(), v.end(), [](const judge::Verdict& x) { return x.pass(); }) && (hasF || hasR)) {
+            for (const double e : { re, -re, re / 10, -re / 10 }) {
+                FluePipeSpec f = lastF; ReedPipeSpec r = lastR;
+                if (hasF) f.trim = (float)(f.trim * (1.0 + e));
+                if (hasR) r.trim = (float)(r.trim * (1.0 + e));
+                put(p, hasF ? &f : nullptr, hasR ? &r : nullptr);
+                std::vector<judge::Verdict> w;
+                for (auto& g : rigs) { w.push_back(judge::judgePipe(*g, p.rank, p.key, o)); if (!w.back().pass()) break; }
+                const bool ok = w.size() == rigs.size() && std::all_of(w.begin(), w.end(), [](const judge::Verdict& x) { return x.pass(); });
+                if (!ok) { put(p, hasF ? &lastF : nullptr, hasR ? &lastR : nullptr); for (size_t i = 0; i < w.size(); ++i) if (!w[i].pass()) v[i] = w[i]; return v; }
+            }
+            put(p, hasF ? &lastF : nullptr, hasR ? &lastR : nullptr);
+        }
         return v;
     }
     // first-strike cents at the first rate (the tuning measurement), 9999 if wrong or silent
@@ -103,9 +130,9 @@ static double badness(const std::vector<judge::Verdict>& v) { double b = 0; for 
 static std::string describe(const std::vector<judge::Verdict>& v) {
     std::string s; const auto rs = rates();
     for (size_t i = 0; i < v.size(); ++i) {
-        char b[400];
-        std::snprintf(b, sizeof b, "%s%d: %s [level %.1f dB bright %.2f first %+.2f again %+.2f hold %.2f c %.1f dB vel %.2f trem %+.1f c %+.1f dB speech %.0f per let go %.0f c]",
-            i ? " | " : "", rs[i] / 1000, v[i].fault().c_str(), v[i].level, v[i].bright, v[i].first, v[i].again, v[i].holdWorst, v[i].holdLevel, v[i].velWorst, v[i].tremCents, v[i].tremLevel, v[i].speechPeriods, v[i].release);
+        char b[480];
+        std::snprintf(b, sizeof b, "%s%d: %s [level %.1f dB bright %.2f first %+.2f again %+.2f hold %.2f c %.1f dB vel %.2f trem %+.1f c %+.1f dB speech %.0f per let go %.0f c sag %+.1f c]",
+            i ? " | " : "", rs[i] / 1000, v[i].fault().c_str(), v[i].level, v[i].bright, v[i].first, v[i].again, v[i].holdWorst, v[i].holdLevel, v[i].velWorst, v[i].tremCents, v[i].tremLevel, v[i].speechPeriods, v[i].release, v[i].sag);
         s += b;
     }
     return s;
